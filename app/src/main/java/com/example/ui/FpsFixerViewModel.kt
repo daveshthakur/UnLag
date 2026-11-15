@@ -1,0 +1,710 @@
+package com.example.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.LagDiagnosticEngine
+import com.example.data.model.Badge
+import com.example.data.model.CommunityFeedback
+import com.example.data.model.Game
+import com.example.data.model.LagDiagnosisResult
+import com.example.data.model.PresetMode
+import com.example.data.model.RecommendedPresetResult
+import com.example.data.model.UserPcConfig
+import com.example.data.repository.AiQuotaStatus
+import com.example.data.repository.AnalyticsEvent
+import com.example.data.repository.AnalyticsSummary
+import com.example.data.repository.BadgeRepository
+import com.example.data.repository.GameRepository
+import com.example.data.repository.WinsRepository
+import com.example.data.repository.WinsSummary
+import com.example.engine.FpsRuleEngine
+import com.example.engine.RigRank
+import com.example.ui.components.TunePosition
+import com.example.util.AppConfig
+import com.example.util.ConnectivityHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+sealed interface DiagnosisUiState {
+    data object Idle : DiagnosisUiState
+    data object Loading : DiagnosisUiState
+    data class Success(val result: LagDiagnosisResult) : DiagnosisUiState
+    data class Error(val message: String) : DiagnosisUiState
+}
+
+@OptIn(FlowPreview::class)
+class FpsFixerViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository = GameRepository(application)
+    private val winsRepository = WinsRepository(application)
+    private val badgeRepository = BadgeRepository(application)
+    private val connectivityHelper = ConnectivityHelper(application)
+
+    val isOnline: StateFlow<Boolean> = connectivityHelper.isOnline
+
+    fun refreshConnectivity() {
+        connectivityHelper.refresh()
+    }
+
+    private val _games = MutableStateFlow<List<Game>>(emptyList())
+    val games: StateFlow<List<Game>> = _games.asStateFlow()
+
+    private val _isGamesLoading = MutableStateFlow(true)
+    val isGamesLoading: StateFlow<Boolean> = _isGamesLoading.asStateFlow()
+
+    private val _catalogLoadError = MutableStateFlow(false)
+    val catalogLoadError: StateFlow<Boolean> = _catalogLoadError.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val debouncedSearchQuery = _searchQuery
+        .debounce(180L)
+        .distinctUntilChanged()
+
+    private val _selectedGenre = MutableStateFlow("All")
+    val selectedGenre: StateFlow<String> = _selectedGenre.asStateFlow()
+
+    private val _sortOption = MutableStateFlow("Trending") // "Trending", "A-Z", "Most Demanding"
+    val sortOption: StateFlow<String> = _sortOption.asStateFlow()
+
+    val pcConfig: StateFlow<UserPcConfig> = repository.pcConfig
+    val themeMode: StateFlow<com.example.ui.theme.AppThemeMode> = repository.themeMode
+    val appLanguage: StateFlow<com.example.util.AppLanguage> = repository.appLanguage
+    val winsSummary: StateFlow<WinsSummary> = winsRepository.winsSummary
+    val unlockedBadges: StateFlow<Set<Badge>> = badgeRepository.unlockedBadges
+    val analyticsSummary: StateFlow<AnalyticsSummary> = repository.analyticsSummary
+    val aiQuotaStatus: StateFlow<AiQuotaStatus> = repository.aiQuotaStatus
+
+    fun setAppLanguage(language: com.example.util.AppLanguage) {
+        repository.saveLanguage(language)
+    }
+
+    // Sound effects toggle (Mandatory: Default OFF)
+    private val _soundEffectsEnabled = MutableStateFlow(false)
+    val soundEffectsEnabled: StateFlow<Boolean> = _soundEffectsEnabled.asStateFlow()
+
+    fun setSoundEffectsEnabled(enabled: Boolean) {
+        _soundEffectsEnabled.value = enabled
+    }
+
+    // Rig Rank Reveal Dialog State
+    private val _revealedRank = MutableStateFlow<RigRank?>(null)
+    val revealedRank: StateFlow<RigRank?> = _revealedRank.asStateFlow()
+
+    fun dismissRankReveal() {
+        _revealedRank.value = null
+    }
+
+    fun showRankReveal(rank: RigRank) {
+        _revealedRank.value = rank
+    }
+
+    // Tune Dial position
+    private val _tunePosition = MutableStateFlow(TunePosition.BALANCED)
+    val tunePosition: StateFlow<TunePosition> = _tunePosition.asStateFlow()
+
+    fun setTunePosition(position: TunePosition) {
+        _tunePosition.value = position
+        _selectedGame.value?.let { computePreset(it, pcConfig.value, position) }
+    }
+
+    // Post-copy win prompt state
+    private val _showPostCopyWinPrompt = MutableStateFlow(false)
+    val showPostCopyWinPrompt: StateFlow<Boolean> = _showPostCopyWinPrompt.asStateFlow()
+
+    fun dismissPostCopyWinPrompt() {
+        _showPostCopyWinPrompt.value = false
+    }
+
+    fun logWin(gameTitle: String, before: Int?, after: Int?) {
+        winsRepository.recordWin(gameTitle, before, after)
+        _showPostCopyWinPrompt.value = false
+    }
+
+    // Profile & Badges Sheet state
+    private val _isProfileSheetOpen = MutableStateFlow(false)
+    val isProfileSheetOpen: StateFlow<Boolean> = _isProfileSheetOpen.asStateFlow()
+
+    fun showProfileSheet(show: Boolean) {
+        if (show) dismissAllOverlays()
+        _isProfileSheetOpen.value = show
+    }
+
+    // Share Card dialog state
+    private val _isShareDialogOpen = MutableStateFlow(false)
+    val isShareDialogOpen: StateFlow<Boolean> = _isShareDialogOpen.asStateFlow()
+
+    fun showShareDialog(show: Boolean) {
+        if (show) {
+            dismissAllOverlays()
+            repository.trackAnalyticsEvent(AnalyticsEvent.SHARE_CLICKED)
+        }
+        _isShareDialogOpen.value = show
+    }
+
+    fun onShareCardCompleted() {
+        badgeRepository.unlockBadge(Badge.SHARED)
+    }
+
+    fun onCopyLoadoutTriggered() {
+        repository.trackAnalyticsEvent(AnalyticsEvent.LOADOUT_COPIED)
+        val totalCopied = badgeRepository.incrementLoadoutsCopied()
+        badgeRepository.unlockBadge(Badge.FIRST_TUNE)
+        if (totalCopied >= 5) {
+            badgeRepository.unlockBadge(Badge.FIVE_LOADOUTS)
+        }
+        _showPostCopyWinPrompt.value = true
+    }
+
+    private val _shortcutPromptDismissed = MutableStateFlow(repository.isShortcutPromptDismissed())
+
+    val shouldShowPinShortcutPrompt: StateFlow<Boolean> = combine(
+        badgeRepository.unlockedBadges,
+        _shortcutPromptDismissed
+    ) { badges, dismissed ->
+        Badge.FIRST_TUNE in badges && !dismissed
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun dismissPinShortcutPrompt() {
+        repository.setShortcutPromptDismissed(true)
+        _shortcutPromptDismissed.value = true
+    }
+
+    fun setThemeMode(mode: com.example.ui.theme.AppThemeMode) {
+        repository.saveThemeMode(mode)
+    }
+
+    val trendingGames: StateFlow<List<Game>> = _games.combine(debouncedSearchQuery) { list, query ->
+        if (query.isNotBlank()) emptyList()
+        else list.filter { it.trending }
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val filteredGames: StateFlow<List<Game>> = combine(_games, debouncedSearchQuery, _selectedGenre, _sortOption) { list, query, genre, sort ->
+        val filtered = list.filter { game ->
+            val matchesQuery = if (query.isBlank()) true
+            else game.name.contains(query, ignoreCase = true) || game.genre.contains(query, ignoreCase = true)
+
+            val matchesGenre = when {
+                genre.equals("All", ignoreCase = true) || genre.equals("Sabhi", ignoreCase = true) -> true
+                genre.contains("Patch", ignoreCase = true) -> game.patchAlert != null
+                else -> game.genre.contains(genre, ignoreCase = true)
+            }
+
+            matchesQuery && matchesGenre
+        }
+
+        when (sort) {
+            "A-Z" -> filtered.sortedBy { it.name.lowercase() }
+            "Most Demanding" -> filtered.sortedByDescending { game ->
+                val hasRayTracing = game.settings.any { it.label.contains("Ray Tracing", ignoreCase = true) || it.label.contains("Lumen", ignoreCase = true) }
+                val highImpactCount = game.settings.count { it.fpsImpact.equals("high", ignoreCase = true) }
+                (if (hasRayTracing) 10 else 0) + highImpactCount
+            }
+            else -> filtered.sortedByDescending { it.trending }
+        }
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _selectedGame = MutableStateFlow<Game?>(null)
+    val selectedGame: StateFlow<Game?> = _selectedGame.asStateFlow()
+
+    private val _currentPresetResult = MutableStateFlow<RecommendedPresetResult?>(null)
+    val currentPresetResult: StateFlow<RecommendedPresetResult?> = _currentPresetResult.asStateFlow()
+
+    private val _communityFeedback = MutableStateFlow(CommunityFeedback())
+    val communityFeedback: StateFlow<CommunityFeedback> = _communityFeedback.asStateFlow()
+
+    private val _diagnosisState = MutableStateFlow<DiagnosisUiState>(DiagnosisUiState.Idle)
+    val diagnosisState: StateFlow<DiagnosisUiState> = _diagnosisState.asStateFlow()
+
+    private val _selectedSymptoms = MutableStateFlow<Set<String>>(emptySet())
+    val selectedSymptoms: StateFlow<Set<String>> = _selectedSymptoms.asStateFlow()
+
+    private val _isPcDialogOpen = MutableStateFlow(false)
+    val isPcDialogOpen: StateFlow<Boolean> = _isPcDialogOpen.asStateFlow()
+
+    private val _isDiagnosisSheetOpen = MutableStateFlow(false)
+    val isDiagnosisSheetOpen: StateFlow<Boolean> = _isDiagnosisSheetOpen.asStateFlow()
+
+    private val _isSettingsDialogOpen = MutableStateFlow(false)
+    val isSettingsDialogOpen: StateFlow<Boolean> = _isSettingsDialogOpen.asStateFlow()
+
+    private val _isFeedbackDialogOpen = MutableStateFlow(false)
+    val isFeedbackDialogOpen: StateFlow<Boolean> = _isFeedbackDialogOpen.asStateFlow()
+
+    private val _isDisclaimerBannerVisible = MutableStateFlow(!repository.isDisclaimerDismissed())
+    val isDisclaimerBannerVisible: StateFlow<Boolean> = _isDisclaimerBannerVisible.asStateFlow()
+
+    private val _feedbackCount = MutableStateFlow(repository.getAllFeedbackSubmissions().size)
+    val feedbackCount: StateFlow<Int> = _feedbackCount.asStateFlow()
+
+    private val _presetReportCount = MutableStateFlow(repository.getAllPresetReports().size)
+    val presetReportCount: StateFlow<Int> = _presetReportCount.asStateFlow()
+
+    private val _isHowWeTestOpen = MutableStateFlow(false)
+    val isHowWeTestOpen: StateFlow<Boolean> = _isHowWeTestOpen.asStateFlow()
+
+    private val _isReportPresetDialogOpen = MutableStateFlow(false)
+    val isReportPresetDialogOpen: StateFlow<Boolean> = _isReportPresetDialogOpen.asStateFlow()
+
+    private val _isDataCheckOpen = MutableStateFlow(false)
+    val isDataCheckOpen: StateFlow<Boolean> = _isDataCheckOpen.asStateFlow()
+
+    private val _isMyDataOpen = MutableStateFlow(false)
+    val isMyDataOpen: StateFlow<Boolean> = _isMyDataOpen.asStateFlow()
+
+    private val _isPrivacyOpen = MutableStateFlow(false)
+    val isPrivacyOpen: StateFlow<Boolean> = _isPrivacyOpen.asStateFlow()
+
+    private val _isTermsOpen = MutableStateFlow(false)
+    val isTermsOpen: StateFlow<Boolean> = _isTermsOpen.asStateFlow()
+
+    private val _isChangelogOpen = MutableStateFlow(false)
+    val isChangelogOpen: StateFlow<Boolean> = _isChangelogOpen.asStateFlow()
+
+    private val _requestedGames = MutableStateFlow(repository.getRequestedGames())
+    val requestedGames: StateFlow<List<String>> = _requestedGames.asStateFlow()
+
+    private val _copyMessage = MutableStateFlow<String?>(null)
+    val copyMessage: StateFlow<String?> = _copyMessage.asStateFlow()
+
+    private val _isCalibrationVisible = MutableStateFlow(false)
+    val isCalibrationVisible: StateFlow<Boolean> = _isCalibrationVisible.asStateFlow()
+
+    private var activeDiagnosisJob: Job? = null
+
+    private fun dismissAllOverlays() {
+        _isPcDialogOpen.value = false
+        _isDiagnosisSheetOpen.value = false
+        _isSettingsDialogOpen.value = false
+        _isFeedbackDialogOpen.value = false
+        _isProfileSheetOpen.value = false
+        _isShareDialogOpen.value = false
+        _isHowWeTestOpen.value = false
+        _isReportPresetDialogOpen.value = false
+        _isChangelogOpen.value = false
+        _isDataCheckOpen.value = false
+        _isMyDataOpen.value = false
+        _isPrivacyOpen.value = false
+        _isTermsOpen.value = false
+        _revealedRank.value = null
+    }
+
+    init {
+        loadGames()
+        checkFirstLaunch()
+    }
+
+    private fun checkFirstLaunch() {
+        if (repository.isFirstLaunch()) {
+            _isCalibrationVisible.value = true
+        }
+    }
+
+    fun completeCalibration(config: UserPcConfig) {
+        repository.markFirstLaunchCompleted()
+        _isCalibrationVisible.value = false
+        updatePcConfig(config)
+    }
+
+    fun skipCalibration() {
+        repository.markFirstLaunchCompleted()
+        _isCalibrationVisible.value = false
+    }
+
+    fun reopenCalibration() {
+        _isCalibrationVisible.value = true
+    }
+
+    private fun loadGames() {
+        viewModelScope.launch {
+            _isGamesLoading.value = true
+            _catalogLoadError.value = false
+            try {
+                val list = repository.getGames()
+                _games.value = list
+                _selectedGame.value?.let { computePreset(it, pcConfig.value, _tunePosition.value) }
+            } catch (_: Exception) {
+                _catalogLoadError.value = true
+            } finally {
+                _isGamesLoading.value = false
+            }
+        }
+    }
+
+    fun retryLoadGames() {
+        refreshConnectivity()
+        loadGames()
+    }
+
+    fun resetFilters() {
+        _searchQuery.value = ""
+        _selectedGenre.value = "All"
+    }
+
+    fun onSearchQueryChanged(newQuery: String) {
+        _searchQuery.value = com.example.util.SecuritySanitizer.sanitizeSingleLineInput(
+            newQuery,
+            com.example.util.SecuritySanitizer.MAX_SEARCH_LENGTH
+        )
+    }
+
+    fun onGenreSelected(genre: String) {
+        _selectedGenre.value = genre
+    }
+
+    fun onSortOptionChanged(sort: String) {
+        _sortOption.value = sort
+    }
+
+    override fun onCleared() {
+        connectivityHelper.dispose()
+        super.onCleared()
+    }
+
+    fun selectGame(game: Game) {
+        activeDiagnosisJob?.cancel()
+        activeDiagnosisJob = null
+        dismissAllOverlays()
+        repository.trackAnalyticsEvent(AnalyticsEvent.GAME_OPENED)
+        _selectedGame.value = game
+        _communityFeedback.value = repository.getCommunityFeedback(game.id)
+        _diagnosisState.value = DiagnosisUiState.Idle
+        _selectedSymptoms.value = emptySet()
+        _tunePosition.value = TunePosition.BALANCED
+        computePreset(game, pcConfig.value, TunePosition.BALANCED)
+    }
+
+    fun clearSelectedGame() {
+        activeDiagnosisJob?.cancel()
+        activeDiagnosisJob = null
+        dismissAllOverlays()
+        _selectedGame.value = null
+        _currentPresetResult.value = null
+        _diagnosisState.value = DiagnosisUiState.Idle
+        _showPostCopyWinPrompt.value = false
+    }
+
+    fun updatePcConfig(newConfig: UserPcConfig, revealRank: Boolean = true) {
+        repository.savePcConfig(newConfig)
+        if (revealRank) {
+            repository.trackAnalyticsEvent(AnalyticsEvent.PC_SAVED)
+        }
+        _selectedGame.value?.let { computePreset(it, newConfig, _tunePosition.value) }
+
+        if (revealRank) {
+            val rank = RigRank.calculateRank(newConfig)
+            _revealedRank.value = rank
+        }
+    }
+
+    fun togglePresetMode(revealRank: Boolean = false) {
+        val current = pcConfig.value
+        val newMode = if (current.presetMode == PresetMode.BALANCED) PresetMode.MAX_FPS else PresetMode.BALANCED
+        val updated = current.copy(presetMode = newMode)
+        updatePcConfig(updated, revealRank = revealRank)
+    }
+
+    fun cycleTargetFps() {
+        val current = pcConfig.value
+        val nextFps = com.example.engine.CockpitTelemetryEngine.nextTargetFps(current.targetFps)
+        updatePcConfig(current.copy(targetFps = nextFps), revealRank = false)
+    }
+
+    private fun computePreset(game: Game, pc: UserPcConfig, tune: TunePosition = TunePosition.BALANCED) {
+        val baseResult = FpsRuleEngine.generateRecommendedSettings(
+            game = game,
+            pc = pc,
+            tierOffset = tune.tierOffset
+        )
+
+        val adjustedResult = if (tune != TunePosition.BALANCED) {
+            baseResult.copy(
+                basePresetTierName = "${baseResult.basePresetTierName} (${tune.label})",
+                note = "${baseResult.note} Tuned with ${tune.label} bias."
+            )
+        } else {
+            baseResult
+        }
+
+        _currentPresetResult.value = adjustedResult
+    }
+
+    fun voteFeedback(worked: Boolean) {
+        val game = _selectedGame.value ?: return
+        repository.trackAnalyticsEvent(if (worked) AnalyticsEvent.HELPED_YES else AnalyticsEvent.HELPED_NO)
+        val updated = repository.voteCommunityFeedback(game.id, worked)
+        _communityFeedback.value = updated
+    }
+
+    fun toggleSymptom(symptom: String) {
+        val current = _selectedSymptoms.value.toMutableSet()
+        if (current.contains(symptom)) {
+            current.remove(symptom)
+        } else {
+            current.add(symptom)
+        }
+        _selectedSymptoms.value = current
+    }
+
+    fun runDiagnosis(followUps: List<String> = emptyList()) {
+        if (_diagnosisState.value is DiagnosisUiState.Loading) return
+        val game = _selectedGame.value ?: return
+        val pc = pcConfig.value
+        val symptoms = _selectedSymptoms.value.toList()
+        if (symptoms.isEmpty()) return
+
+        val chosenLanguage = appLanguage.value
+        val quota = repository.refreshAiQuota()
+        if (!quota.isExplainerEnabled) {
+            _diagnosisState.value = DiagnosisUiState.Error(
+                com.example.util.Localization.t("diag_explainer_disabled_error", chosenLanguage)
+            )
+            return
+        }
+        if (quota.remainingToday <= 0) {
+            _diagnosisState.value = DiagnosisUiState.Error(
+                com.example.util.Localization.t("diag_daily_limit_error", chosenLanguage)
+            )
+            return
+        }
+
+        _diagnosisState.value = DiagnosisUiState.Loading
+        activeDiagnosisJob?.cancel()
+        activeDiagnosisJob = viewModelScope.launch {
+            val consumed = repository.consumeDailyAiCredit()
+            if (!consumed) {
+                _diagnosisState.value = DiagnosisUiState.Error(
+                    com.example.util.Localization.t("diag_daily_limit_error", chosenLanguage)
+                )
+                return@launch
+            }
+            val result = LagDiagnosticEngine.diagnoseLag(
+                game = game,
+                pc = pc,
+                symptoms = symptoms,
+                followUps = followUps,
+                language = chosenLanguage,
+                isExplainerEnabled = quota.isExplainerEnabled,
+                remainingDailyCredits = quota.remainingToday
+            )
+            if (_selectedGame.value?.id != game.id) return@launch
+            result.fold(
+                onSuccess = { diagnosis ->
+                    _diagnosisState.value = DiagnosisUiState.Success(diagnosis)
+                    badgeRepository.unlockBadge(Badge.LAG_DETECTIVE)
+                },
+                onFailure = { error ->
+                    _diagnosisState.value = DiagnosisUiState.Error(
+                        error.localizedMessage ?: com.example.util.Localization.t("diag_generic_error", chosenLanguage)
+                    )
+                }
+            )
+        }
+    }
+
+    fun runOfflineDiagnosisFallback(followUps: List<String> = emptyList()) {
+        val game = _selectedGame.value ?: return
+        val pc = pcConfig.value
+        val symptoms = _selectedSymptoms.value.toList()
+        if (symptoms.isEmpty()) return
+        val offlineResult = LagDiagnosticEngine.generateOfflineTips(
+            game = game,
+            pc = pc,
+            symptoms = symptoms,
+            followUps = followUps,
+            language = appLanguage.value
+        )
+        _diagnosisState.value = DiagnosisUiState.Success(offlineResult)
+    }
+
+    fun setAiExplainerEnabled(enabled: Boolean) {
+        repository.setAiExplainerEnabled(enabled)
+    }
+
+    fun showPcDialog(show: Boolean) {
+        if (show) dismissAllOverlays()
+        _isPcDialogOpen.value = show
+    }
+
+    fun showDiagnosisSheet(show: Boolean) {
+        if (show) dismissAllOverlays()
+        _isDiagnosisSheetOpen.value = show
+    }
+
+    fun showSettingsDialog(show: Boolean) {
+        if (show) dismissAllOverlays()
+        _isSettingsDialogOpen.value = show
+    }
+
+    fun showFeedbackDialog(show: Boolean) {
+        if (show) dismissAllOverlays()
+        _isFeedbackDialogOpen.value = show
+    }
+
+    fun dismissDisclaimerBanner() {
+        repository.setDisclaimerDismissed(true)
+        _isDisclaimerBannerVisible.value = false
+    }
+
+    fun showDisclaimerBanner() {
+        repository.setDisclaimerDismissed(false)
+        _isDisclaimerBannerVisible.value = true
+    }
+
+    fun requestGame(gameTitle: String) {
+        repository.saveGameRequest(gameTitle)
+        _requestedGames.value = repository.getRequestedGames()
+        showCopiedToast(com.example.util.Localization.t("toast_game_requested", appLanguage.value, gameTitle))
+    }
+
+    fun submitFeedback(gameTitle: String, pcSpecs: String, issue: String) {
+        repository.saveFeedbackSubmission(gameTitle, pcSpecs, issue)
+        _feedbackCount.value = repository.getAllFeedbackSubmissions().size
+        showCopiedToast(com.example.util.Localization.t("toast_feedback_logged", appLanguage.value))
+        _isFeedbackDialogOpen.value = false
+    }
+
+    fun showHowWeTest(show: Boolean) {
+        if (show) dismissAllOverlays()
+        _isHowWeTestOpen.value = show
+    }
+
+    fun showReportPresetDialog(show: Boolean) {
+        if (show) dismissAllOverlays()
+        _isReportPresetDialogOpen.value = show
+    }
+
+    fun showDataCheck(show: Boolean) {
+        if (show) dismissAllOverlays()
+        _isDataCheckOpen.value = show
+    }
+
+    fun showMyData(show: Boolean) {
+        if (show) dismissAllOverlays()
+        _isMyDataOpen.value = show
+    }
+
+    fun showPrivacy(show: Boolean) {
+        if (show) dismissAllOverlays()
+        _isPrivacyOpen.value = show
+    }
+
+    fun showTerms(show: Boolean) {
+        if (show) dismissAllOverlays()
+        _isTermsOpen.value = show
+    }
+
+    fun showChangelog(show: Boolean) {
+        if (show) dismissAllOverlays()
+        _isChangelogOpen.value = show
+    }
+
+    fun exportAllDataAsJson(): String {
+        return repository.exportAllDataAsJson(winsRepository, badgeRepository)
+    }
+
+    fun submitPresetReport(gameId: String, gameName: String, gpuModel: String, presetSummary: String, note: String) {
+        repository.submitPresetReport(gameId, gameName, gpuModel, presetSummary, note)
+        _presetReportCount.value = repository.getAllPresetReports().size
+        _isReportPresetDialogOpen.value = false
+        showCopiedToast(com.example.util.Localization.t("toast_preset_report_saved", appLanguage.value))
+    }
+
+    fun buildPresetReportsExportString(): String {
+        val list = repository.getAllPresetReports()
+        if (list.isEmpty()) return com.example.util.Localization.t("no_preset_reports_export", appLanguage.value)
+
+        val sb = StringBuilder()
+        sb.append("=== ${AppConfig.APP_NAME.uppercase()} WRONG PRESET REPORTS (${list.size} saved) ===\n\n")
+        list.forEachIndexed { i, item ->
+            val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(item.timestamp))
+            sb.append("#${i + 1} [$date]\n")
+            sb.append("Game: ${item.gameName} (${item.gameId})\n")
+            sb.append("GPU: ${item.gpuModel}\n")
+            if (item.presetSummary.isNotBlank()) {
+                sb.append("Preset: ${item.presetSummary}\n")
+            }
+            sb.append("Note: ${item.note}\n")
+            sb.append("----------------------------------------\n")
+        }
+        return sb.toString()
+    }
+
+    fun resetAllData() {
+        repository.resetAllData()
+        winsRepository.clearAll()
+        badgeRepository.clearAll()
+        _feedbackCount.value = 0
+        _presetReportCount.value = 0
+        _requestedGames.value = emptyList()
+        _showPostCopyWinPrompt.value = false
+        _shortcutPromptDismissed.value = false
+        showCopiedToast(com.example.util.Localization.t("toast_everything_deleted", appLanguage.value))
+    }
+
+    fun buildFeedbackExportString(): String {
+        val list = repository.getAllFeedbackSubmissions()
+        if (list.isEmpty()) return com.example.util.Localization.t("no_feedback_export", appLanguage.value)
+
+        val sb = StringBuilder()
+        sb.append("=== ${AppConfig.APP_NAME.uppercase()} USER FEEDBACK EXPORT (${list.size} reports) ===\n\n")
+        list.forEachIndexed { i, item ->
+            val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(item.timestamp))
+            sb.append("#${i + 1} [$date]\n")
+            sb.append("Game: ${item.gameTitle}\n")
+            sb.append("Rig: ${item.pcSpecs}\n")
+            sb.append("Issue: ${item.issueDescription}\n")
+            sb.append("----------------------------------------\n")
+        }
+        return sb.toString()
+    }
+
+    fun showCopiedToast(text: String = com.example.util.Localization.t("toast_copied", appLanguage.value)) {
+        _copyMessage.value = text
+    }
+
+    fun clearCopiedToast() {
+        _copyMessage.value = null
+    }
+
+    fun buildCopyableSettingsString(): String {
+        val game = _selectedGame.value ?: return ""
+        val preset = _currentPresetResult.value ?: return ""
+        val pc = pcConfig.value
+
+        val sb = StringBuilder()
+        sb.append("=== ${AppConfig.APP_NAME.uppercase()} RECOMMENDED SETTINGS ===\n")
+        sb.append("Game: ${game.name}\n")
+        sb.append("System: ${pc.gpuModel} (${pc.vramGb}GB VRAM), ${pc.cpuTier.label}, ${pc.ramGb}GB RAM\n")
+        sb.append("Target: ${pc.resolution} @ ${pc.targetFps} FPS (${pc.presetMode.label})\n")
+        sb.append("Base Preset: ${preset.basePresetTierName} (${preset.estimatedTotalFpsBoost})\n")
+        sb.append("Upscaler: ${preset.upscalerRecommendation}\n")
+        preset.frameGenRecommendation?.let { sb.append("$it\n") }
+        preset.antiCheatNote?.let { sb.append("Note: $it\n") }
+        sb.append("\nGRAPHICS SETTINGS & HARDWARE PRIORITIES:\n")
+        preset.settings.forEach {
+            val gain = if (it.fpsGainEstimate.isNotBlank()) " | Est. Gain: ${it.fpsGainEstimate}" else ""
+            sb.append("- ${it.label}: ${it.recommendedValue} [${it.hardwarePriority}$gain]\n")
+            if (it.simpleDescription.isNotBlank()) {
+                sb.append("  Info: ${it.simpleDescription}\n")
+            }
+        }
+        sb.append("\nGenerated by ${AppConfig.APP_NAME} - ${AppConfig.APP_TAGLINE}")
+        return sb.toString()
+    }
+}

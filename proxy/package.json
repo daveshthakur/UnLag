@@ -1,0 +1,17 @@
+{
+  "name": "unlag-lag-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hardened Cloud Run proxy for UnLag Lag Detective Gemini calls",
+  "main": "index.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "express": "4.21.2",
+    "helmet": "8.0.0"
+  }
+}

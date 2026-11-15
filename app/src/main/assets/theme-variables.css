@@ -1,0 +1,42 @@
+/**
+ * UnLag CSS Variables - Cyberpunk Electric Theme
+ * Hyper-Cyan, Vivid Lime & Neon Violet
+ * Light & Dark theme color system with 200ms crossfade transitions
+ */
+
+:root, [data-theme="dark"] {
+  --color-bg: #080C10;
+  --color-surface: #0F1620;
+  --color-surface-elevated: #16202C;
+  --color-border: #1E2D3D;
+  --color-text: #F0F6FC;
+  --color-text-muted: #8B9BB0;
+  --color-accent-cyan: #00F0FF;
+  --color-accent-lime: #A6FF00;
+  --color-accent-violet: #B388FF;
+  --color-on-accent: #080C10;
+  --color-warning-amber: #FBBF24;
+  --color-danger-coral: #FF3366;
+  --font-display: 'Chakra Petch', sans-serif;
+  --font-body: 'Plus Jakarta Sans', sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+  --transition-theme: background 200ms ease, color 200ms ease, border-color 200ms ease;
+}
+
+[data-theme="light"] {
+  --color-bg: #F3F7FA;
+  --color-surface: #FFFFFF;
+  --color-surface-elevated: #E6EEF5;
+  --color-border: #D0DEEB;
+  --color-text: #0B131E;
+  --color-text-muted: #506175;
+  --color-accent-cyan: #0284C7;
+  --color-accent-lime: #16A34A;
+  --color-accent-violet: #7C3AED;
+  --color-on-accent: #FFFFFF;
+  --color-warning-amber: #D97706;
+  --color-danger-coral: #DC2626;
+  --font-display: 'Chakra Petch', sans-serif;
+  --font-body: 'Plus Jakarta Sans', sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+}
