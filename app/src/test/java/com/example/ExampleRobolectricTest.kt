@@ -99,6 +99,68 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    @Config(sdk = [36], qualifiers = "w320dp-h640dp")
+    fun openingLogoPage_emblemIsCompactProportionalAndInteractiveOnTap() {
+        var entered = false
+        composeTestRule.mainClock.autoAdvance = false
+
+        composeTestRule.setContent {
+            FpsFixerTheme(themeMode = AppThemeMode.DARK) {
+                LaunchPulseIntro(onFinished = { entered = true })
+            }
+        }
+
+        composeTestRule.mainClock.advanceTimeByFrame()
+
+        val stageNode = composeTestRule.onNodeWithTag("opening_logo_stage")
+        val logoNode = composeTestRule.onNodeWithTag("opening_logo_emblem")
+        val telemetryBadge = composeTestRule.onNodeWithTag("intro_pulse_telemetry_badge")
+        val enterButton = composeTestRule.onNodeWithTag("enter_app_button")
+
+        stageNode.assertIsDisplayed()
+        logoNode.assertIsDisplayed()
+        telemetryBadge.assertIsDisplayed()
+        enterButton.assertIsDisplayed()
+
+        val stageBounds = stageNode.getBoundsInRoot()
+        val logoBounds = logoNode.getBoundsInRoot()
+        val badgeBounds = telemetryBadge.getBoundsInRoot()
+
+        val stageWidth = stageBounds.right.value - stageBounds.left.value
+        val logoWidth = logoBounds.right.value - logoBounds.left.value
+        val logoHeight = logoBounds.bottom.value - logoBounds.top.value
+
+        // Emblem must remain compact (< 35% of stage width) so surrounding orbital animations breathe evenly
+        assertEquals(logoWidth, logoHeight, 1f)
+        assertTrue("Expected emblem <= 76dp, got $logoWidth", logoWidth <= 76f)
+        assertTrue(
+            "Expected compact emblem-to-stage ratio < 0.35, got ${logoWidth / stageWidth}",
+            logoWidth / stageWidth < 0.35f
+        )
+
+        // Stage bottom must clear the interactive telemetry badge & CTA chrome on small 320x640 screens
+        assertTrue(
+            "Orbital stage bottom (${stageBounds.bottom.value}) overlapped lower chrome (${badgeBounds.top.value})",
+            stageBounds.bottom.value < badgeBounds.top.value
+        )
+
+        // Tapping the emblem triggers pulse overclock telemetry without dismissing intro
+        logoNode.performClick()
+        composeTestRule.mainClock.advanceTimeBy(250L)
+        assertTrue("Tapping logo emblem should not dismiss intro", !entered)
+        composeTestRule.onNodeWithTag("intro_pulse_telemetry_badge").assertIsDisplayed()
+        val pulseTextNodes = composeTestRule
+            .onAllNodes(androidx.compose.ui.test.hasText("120 HZ", substring = true))
+            .fetchSemanticsNodes()
+        assertTrue("Expected telemetry badge to update to 120 HZ on first emblem tap", pulseTextNodes.isNotEmpty())
+
+        // Tapping ENTER still exits cleanly
+        enterButton.performClick()
+        composeTestRule.mainClock.advanceTimeBy(400L)
+        assertTrue("Expected tapping ENTER to finish opening intro", entered)
+    }
+
+    @Test
     fun shareCardHelper_generates720x960CardWithInitialsFallback() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val game = com.example.data.model.Game(
@@ -853,4 +915,312 @@ class ExampleRobolectricTest {
         vm.selectGame(game)
         assertTrue("Overlays must clear when opening a game", !vm.isProfileSheetOpen.value)
     }
+
+    @Test
+    fun gameSpecificSettings_catalogAndRuleEngineStayAuthenticForEveryGame() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val repo = com.example.data.repository.GameRepository(context)
+        val games = kotlinx.coroutines.runBlocking { repo.getGames() }
+
+        // 1. Audit every game's presets against its own real settings & options
+        val auditRows = com.example.util.CatalogAuditHelper.auditCatalog(games)
+        auditRows.forEach { row ->
+            assertTrue(
+                "Catalog audit failed for ${row.game.id}: ${row.missingFields}",
+                row.missingFields.isEmpty()
+            )
+            assertNotNull("supportedUpscalers should be defined for ${row.game.id}", row.game.supportedUpscalers)
+        }
+
+        // 2. Test on an RTX 4080 (with Frame Gen & DLSS hardware capability) so any false recommendation is caught
+        val rtx4080 = com.example.data.model.UserPcConfig(
+            gpuSeries = "RTX 40 Series",
+            gpuModel = "GeForce RTX 4080",
+            vramGb = 16,
+            cpuTier = com.example.data.model.CpuTier.HIGH,
+            ramGb = 32,
+            resolution = "1440p",
+            targetFps = 144,
+            presetMode = com.example.data.model.PresetMode.BALANCED
+        )
+
+        // Valorant has NO upscaler and NO frame gen in-game
+        val valorant = games.first { it.id == "valorant" }
+        val valPreset = com.example.engine.FpsRuleEngine.generateRecommendedSettings(valorant, rtx4080)
+        assertTrue(!valPreset.hasInGameUpscaler)
+        assertEquals(null, valPreset.frameGenRecommendation)
+        assertTrue(!valPreset.upscalerRecommendation.contains("DLSS", ignoreCase = true))
+        assertTrue(valPreset.settings.any { it.key == "multithreaded_rendering" })
+
+        // Elden Ring has NO upscaler and NO frame gen in-game
+        val eldenRing = games.first { it.id == "elden-ring" }
+        val erPreset = com.example.engine.FpsRuleEngine.generateRecommendedSettings(eldenRing, rtx4080)
+        assertTrue(!erPreset.hasInGameUpscaler)
+        assertEquals(null, erPreset.frameGenRecommendation)
+
+        // CS2 has ONLY FSR 1.0 (no DLSS, no Frame Gen)
+        val cs2 = games.first { it.id == "cs2" }
+        val cs2Preset = com.example.engine.FpsRuleEngine.generateRecommendedSettings(cs2, rtx4080)
+        assertTrue(cs2Preset.hasInGameUpscaler)
+        assertEquals(null, cs2Preset.frameGenRecommendation)
+        assertTrue(!cs2Preset.upscalerRecommendation.contains("DLSS", ignoreCase = true))
+        assertTrue(cs2Preset.settings.any { it.key == "msaa_mode" })
+
+        // Texture filtering must NOT be treated as VRAM texture pool on 6GB cards
+        val rtx3060LowVram = rtx4080.copy(gpuSeries = "RTX 30 Series", gpuModel = "GeForce RTX 3060", vramGb = 6)
+        val cs2DialLow = com.example.engine.FpsRuleEngine.generateRecommendedSettings(cs2, rtx3060LowVram, tierOffset = -1)
+        val cs2Filtering = cs2DialLow.settings.first { it.key == "texture_filtering" }
+        assertTrue(
+            "Texture filtering should stay crisp (8X/16X), got ${cs2Filtering.recommendedValue}",
+            cs2Filtering.recommendedValue.contains("8X", ignoreCase = true) || cs2Filtering.recommendedValue.contains("16X", ignoreCase = true)
+        )
+
+        // Space Marine 2 must only have authentic settings (no fake Tyranid Swarm Physics)
+        val sm2 = games.first { it.id == "space-marine-2" }
+        assertTrue(sm2.settings.none { it.label.contains("Tyranid", ignoreCase = true) })
+
+        // Cyberpunk 2077 supports DLSS & Frame Gen on RTX 4080
+        val cp2077 = games.first { it.id == "cyberpunk-2077" }
+        val cpPreset = com.example.engine.FpsRuleEngine.generateRecommendedSettings(cp2077, rtx4080)
+        assertTrue(cpPreset.hasInGameUpscaler)
+        assertTrue(cpPreset.upscalerRecommendation.contains("DLSS"))
+        assertNotNull(cpPreset.frameGenRecommendation)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w390dp-h844dp")
+    fun gameSpecificSettings_uiDoesNotFabricateUpscalerForNativeGames() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val repo = com.example.data.repository.GameRepository(context)
+        val valorant = kotlinx.coroutines.runBlocking { repo.getGames().first { it.id == "valorant" } }
+        val rtx4080 = sampleStage4Pc().copy(gpuSeries = "RTX 40 Series", gpuModel = "GeForce RTX 4080", vramGb = 16)
+        val preset = com.example.engine.FpsRuleEngine.generateRecommendedSettings(valorant, rtx4080)
+
+        composeTestRule.setContent {
+            FpsFixerTheme(themeMode = AppThemeMode.DARK) {
+                com.example.ui.components.SettingsList(
+                    presetResult = preset,
+                    targetFps = 144,
+                    feedback = com.example.data.model.CommunityFeedback(),
+                    gameName = valorant.name,
+                    onCopySettings = {},
+                    onVoteFeedback = {},
+                    onOpenLagDiagnosis = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Ensure neither "Recommended Upscaler" nor "DLSS" is fabricated anywhere in Valorant's SettingsList
+        val nodesWithDlss = composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("DLSS", substring = true, ignoreCase = true))
+            .fetchSemanticsNodes()
+        assertTrue("Valorant UI must not display fabricated DLSS text", nodesWithDlss.isEmpty())
+        val nodesWithUpscalerRow = composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("Recommended Upscaler", substring = true, ignoreCase = true))
+            .fetchSemanticsNodes()
+        assertTrue("Valorant UI must not fabricate an Upscaler setting row", nodesWithUpscalerRow.isEmpty())
+    }
+
+    @Test
+    fun stability_selfTestSuite_allFiveChecksPassAndPrintReport() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val report = kotlinx.coroutines.runBlocking {
+            com.example.selftest.SelfTestRunner.runAll(context)
+        }
+
+        println("================ UNLAG #SELFTEST REPORT ================")
+        println(report.toCopyableText())
+        println("========================================================")
+
+        assertEquals("Expected 5 self-test checks", 5, report.checks.size)
+        report.checks.forEach { check ->
+            assertTrue(
+                "Self-test check '${check.title}' FAILED: ${check.summary} | details=${check.details}",
+                check.passed
+            )
+        }
+        assertTrue("All 5 self-test checks must pass", report.allPassed)
+    }
+
+    @Test
+    fun stability_featureErrorBoundary_isolatesCrashAndRecoversOnRetry() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        com.example.core.DiagnosticsStore.initialize(context)
+        com.example.core.DiagnosticsStore.clear()
+
+        var attempts = 0
+        composeTestRule.setContent {
+            FpsFixerTheme(themeMode = AppThemeMode.DARK) {
+                androidx.compose.foundation.layout.Column {
+                    androidx.compose.material3.Text("Sibling Feature Healthy")
+                    com.example.core.FeatureErrorBoundary(
+                        featureKey = "test_feature",
+                        appLanguage = com.example.util.AppLanguage.ENGLISH,
+                        prepareState = {
+                            attempts += 1
+                            if (attempts == 1) {
+                                throw IllegalStateException("Boom for user@example.com with AIzaSyDummySecretKey1234567890")
+                            }
+                            "Recovered OK"
+                        }
+                    ) { value ->
+                        androidx.compose.material3.Text(value)
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Sibling still works and isolated fallback card renders
+        composeTestRule.onNode(androidx.compose.ui.test.hasText("Sibling Feature Healthy")).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("feature_error_boundary_test_feature").assertIsDisplayed()
+        composeTestRule.onNode(androidx.compose.ui.test.hasText("This part isn't working, tap to retry", substring = true)).assertIsDisplayed()
+
+        // Verify DiagnosticsStore captured the fault with zero PII
+        val report = com.example.core.DiagnosticsStore.buildCopyableReport()
+        assertTrue("Diagnostics should record feature fault", report.contains("feature:test_feature"))
+        assertTrue("Diagnostics must redact email", !report.contains("user@example.com"))
+        assertTrue("Diagnostics must redact API key", !report.contains("AIzaSyDummySecretKey1234567890"))
+
+        // Tap retry -> recovers cleanly on attempt 2
+        composeTestRule.onNodeWithTag("feature_error_boundary_test_feature").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNode(androidx.compose.ui.test.hasText("Recovered OK")).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w390dp-h844dp")
+    fun stability_featureFlags_disableFeaturesCleanlyWithoutBreakingApp() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val repo = com.example.data.repository.GameRepository(context)
+        val cp2077 = kotlinx.coroutines.runBlocking { repo.getGames().first { it.id == "cyberpunk-2077" } }
+        val preset = com.example.engine.FpsRuleEngine.generateRecommendedSettings(cp2077, sampleStage4Pc())
+
+        try {
+            com.example.core.FeatureFlags.overrideForTesting(
+                com.example.core.FeatureFlagsConfig(
+                    rigRank = false,
+                    loadoutCard = true,
+                    tuneDial = false,
+                    shareCard = false,
+                    myWins = false,
+                    lagDetective = false,
+                    badges = false,
+                    language = false
+                )
+            )
+
+            composeTestRule.setContent {
+                FpsFixerTheme(themeMode = AppThemeMode.DARK) {
+                    com.example.ui.components.SettingsList(
+                        presetResult = preset,
+                        targetFps = 60,
+                        feedback = com.example.data.model.CommunityFeedback(),
+                        gameName = cp2077.name,
+                        onCopySettings = {},
+                        onVoteFeedback = {},
+                        onOpenLagDiagnosis = {},
+                        onOpenShareCard = {}
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // Disabled features must be cleanly absent while core loadout still works
+            assertTrue(composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("tune_dial_card")).fetchSemanticsNodes().isEmpty())
+            assertTrue(composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("lag_diagnosis_button")).fetchSemanticsNodes().isEmpty())
+            assertTrue(composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("share_card_button")).fetchSemanticsNodes().isEmpty())
+            composeTestRule.onNodeWithTag("copy_settings_button").assertExists()
+        } finally {
+            com.example.core.FeatureFlags.resetToDefaults()
+        }
+    }
+
+    @Test
+    fun stability_searchHashSelftest_diagnosticsScrubbingAndThrottleGuards() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        com.example.core.DiagnosticsStore.initialize(app)
+        com.example.core.DiagnosticsStore.clear()
+
+        // 1. #selftest trigger in search bar opens hidden self-test page & clears search input
+        val vm = com.example.ui.FpsFixerViewModel(app)
+        assertTrue(!vm.isSelfTestOpen.value)
+        vm.onSearchQueryChanged("#selftest")
+        assertTrue("#selftest must open hidden Self-Test page", vm.isSelfTestOpen.value)
+        assertEquals("", vm.searchQuery.value)
+        vm.showSelfTest(false)
+        assertTrue(!vm.isSelfTestOpen.value)
+
+        // 2. DiagnosticsStore scrubs links, emails, keys, and file paths
+        com.example.core.DiagnosticsStore.recordThrowable(
+            source = "unit_test",
+            throwable = RuntimeException("Failed at /data/user/0/com.example/files/a.txt https://secret.example.com/tok test@user.io")
+        )
+        val diagReport = com.example.core.DiagnosticsStore.buildCopyableReport()
+        assertTrue(!diagReport.contains("test@user.io"))
+        assertTrue(!diagReport.contains("https://secret.example.com"))
+        assertTrue(!diagReport.contains("/data/user/0/com.example"))
+
+        // 3. TuneDialThrottle enforces minimum interval for rapid ticks
+        var fakeClock = 100L
+        val throttle = com.example.feature.tunedial.TuneDialThrottle(minIntervalMs = 55L, clockMs = { fakeClock })
+        assertTrue(throttle.shouldAllow())
+        fakeClock = 120L
+        assertTrue(!throttle.shouldAllow())
+        fakeClock = 160L
+        assertTrue(throttle.shouldAllow())
+    }
+
+    @Test
+    fun mainActivity_coldStartAndFullNavigationFlow_succeedsWithoutCrash() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        com.example.core.DiagnosticsStore.initialize(app)
+        com.example.core.DiagnosticsStore.clear()
+
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        assertNotNull("MainActivity must instantiate cleanly", activity)
+        assertTrue("MainActivity must not be finishing on startup", !activity.isFinishing)
+        controller.pause().stop().destroy()
+
+        // Render full FpsFixerApp root composable and verify Opening -> Home -> Settings -> Diagnostics -> #selftest
+        val vm = com.example.ui.FpsFixerViewModel(app)
+        composeTestRule.setContent {
+            FpsFixerTheme(themeMode = AppThemeMode.DARK) {
+                FpsFixerApp(viewModel = vm, onCopyToClipboard = {})
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("launch_pulse_intro").assertIsDisplayed()
+
+        // Tap Enter on opening logo screen
+        composeTestRule.onNodeWithTag("enter_app_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // If calibration appears on first launch, skip it
+        vm.skipCalibration()
+        composeTestRule.waitForIdle()
+
+        // Open Settings -> Local Diagnostics -> Close
+        vm.showSettingsDialog(true)
+        composeTestRule.waitForIdle()
+        vm.showDiagnostics(true)
+        composeTestRule.waitForIdle()
+        vm.showDiagnostics(false)
+        composeTestRule.waitForIdle()
+
+        // Open hidden #selftest via search bar and return cleanly
+        vm.onSearchQueryChanged("#selftest")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("selftest_screen").assertIsDisplayed()
+        vm.showSelfTest(false)
+        composeTestRule.waitForIdle()
+
+        // Verify DiagnosticsStore has zero recorded crashes across entire navigation flow
+        assertEquals(
+            "No crashes should be recorded in DiagnosticsStore during startup/navigation",
+            0,
+            com.example.core.DiagnosticsStore.events.value.size
+        )
+    }
 }
+

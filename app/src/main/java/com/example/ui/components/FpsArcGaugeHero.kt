@@ -132,7 +132,8 @@ fun FpsArcGaugeHero(
         label = "fps_counter"
     )
 
-    val glowAlphaState: androidx.compose.runtime.State<Float> = if (isReducedMotion) {
+    val isLifecycleResumed = com.example.util.rememberIsLifecycleResumed()
+    val glowAlphaState: androidx.compose.runtime.State<Float> = if (isReducedMotion || !isLifecycleResumed) {
         remember { androidx.compose.runtime.mutableFloatStateOf(0.38f) }
     } else {
         val infiniteTransition = rememberInfiniteTransition(label = "gauge_ambient_pulse")

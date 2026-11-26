@@ -94,6 +94,8 @@ fun SettingsMenuDialog(
     onOpenPrivacy: () -> Unit = {},
     onOpenTerms: () -> Unit = {},
     onOpenChangelog: () -> Unit = {},
+    diagnosticsCount: Int = 0,
+    onOpenDiagnostics: () -> Unit = {},
     onViewDisclaimer: () -> Unit
 ) {
     val lang = currentLanguage
@@ -166,70 +168,11 @@ fun SettingsMenuDialog(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
 
-                // STAGE 1 ITEM 8: UI Language Toggle (English / Hinglish)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.surface)
-                        .border(1.dp, colors.border, RoundedCornerShape(12.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(text = "🌐", fontSize = 16.sp)
-                        Text(
-                            text = Localization.t("language_setting", lang),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.text,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AppLanguage.entries.forEach { appLang ->
-                            val isSelected = appLang == currentLanguage
-                            Box(
-                                modifier = Modifier
-                                    .testTag("lang_toggle_${appLang.code}")
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isSelected) colors.accentLime else colors.surfaceElevated)
-                                    .border(
-                                        1.dp,
-                                        if (isSelected) colors.accentLime else colors.border,
-                                        RoundedCornerShape(8.dp)
-                                    )
-                                    .accessibleFocusRing(colors.focusRing, RoundedCornerShape(8.dp))
-                                    .clickable { onSelectLanguage(appLang) }
-                                    .padding(vertical = 8.dp, horizontal = 6.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = appLang.displayName,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (isSelected) colors.onAccent else colors.text,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = Localization.t(appLang.subtitleKey, lang),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isSelected) colors.onAccent.copy(alpha = 0.8f) else colors.textMuted,
-                                        fontSize = 10.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                // STAGE 1 ITEM 8: Isolated Language Module (English / Hinglish)
+                com.example.feature.language.LanguageSelectorFeatureSlot(
+                    currentLanguage = currentLanguage,
+                    onSelectLanguage = onSelectLanguage
+                )
 
                 // STAGE 4: Theme Selector (System / Dark / Light) with AA contrast in both themes
                 Column(
@@ -298,44 +241,46 @@ fun SettingsMenuDialog(
                     }
                 }
 
-                // Option: Rig Profile & Badges
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.surface)
-                        .border(1.dp, colors.border, RoundedCornerShape(12.dp))
-                        .accessibleFocusRing(colors.focusRing, RoundedCornerShape(12.dp))
-                        .clickable {
-                            onDismiss()
-                            onOpenProfileBadges()
-                        }
-                        .padding(14.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                // Option: Rig Profile & Badges (gated by FeatureFlags.badges)
+                if (com.example.core.FeatureFlags.badges) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.surface)
+                            .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                            .accessibleFocusRing(colors.focusRing, RoundedCornerShape(12.dp))
+                            .clickable {
+                                onDismiss()
+                                onOpenProfileBadges()
+                            }
+                            .padding(14.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.MilitaryTech,
-                            contentDescription = null,
-                            tint = colors.accentCyan,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = Localization.t("rig_rank_badges", lang),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.text,
-                                fontWeight = FontWeight.SemiBold
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MilitaryTech,
+                                contentDescription = null,
+                                tint = colors.accentCyan,
+                                modifier = Modifier.size(22.dp)
                             )
-                            Text(
-                                text = Localization.t("rig_rank_badges_desc", lang),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textMuted,
-                                fontSize = 13.sp
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = Localization.t("rig_rank_badges", lang),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.text,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = Localization.t("rig_rank_badges_desc", lang),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textMuted,
+                                    fontSize = 13.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -621,6 +566,49 @@ fun SettingsMenuDialog(
                             }
                             Text(
                                 text = Localization.t("settings_data_check_desc", lang),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textMuted,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+
+                // Stage Stability: Local Zero-PII Diagnostics Sheet
+                Box(
+                    modifier = Modifier
+                        .testTag("settings_diagnostics_button")
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surface)
+                        .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                        .accessibleFocusRing(colors.focusRing, RoundedCornerShape(12.dp))
+                        .clickable {
+                            onDismiss()
+                            onOpenDiagnostics()
+                        }
+                        .padding(14.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.BugReport,
+                            contentDescription = null,
+                            tint = colors.accentLime,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = Localization.t("settings_diagnostics", lang),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.text,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = Localization.t("settings_diagnostics_desc", lang, diagnosticsCount),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textMuted,
                                 fontSize = 13.sp

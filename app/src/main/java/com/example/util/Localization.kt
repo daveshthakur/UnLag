@@ -53,7 +53,9 @@ object Localization {
         "app_tagline" to "PC game settings tuned to your GPU.",
         "intro_tagline" to "ZERO LAG · PURE FRAMES",
         "intro_enter" to "ENTER",
-        "intro_logo_cd" to "UnLag Animated Logo — Tap to Enter",
+        "intro_logo_cd" to "UnLag Animated Logo — Tap to trigger pulse burst",
+        "intro_tap_pulse_hint" to "TAP EMBLEM TO PULSE · DRAG TO TILT",
+        "intro_pulse_active_fmt" to "%d HZ · PULSE OVERCLOCK x%d",
         "cockpit_subtitle" to "PC PERFORMANCE COCKPIT",
         "beta" to "BETA",
         "back_to_games" to "Back to games",
@@ -497,7 +499,29 @@ object Localization {
         "inv_analytics" to "Usage Counters (Cookie-Free, Zero PII)",
         "inv_analytics_val" to "PC saved: %d · Games opened: %d · Copied: %d · Shared: %d · Helped Yes/No: %d/%d",
         "diag_daily_limit_error" to "Daily AI diagnostic limit reached for today. Reset occurs at 00:00 UTC — use Offline Rule Tips below.",
-        "diag_explainer_disabled_error" to "AI explainer is currently turned off. Use Offline Rule Tips below."
+        "diag_explainer_disabled_error" to "AI explainer is currently turned off. Use Offline Rule Tips below.",
+        "diag_in_flight_error" to "A diagnostic request is already running. Please wait a moment.",
+
+        // Stage: Stability (Error Boundaries, Diagnostics & #selftest)
+        "feature_error_fallback_title" to "This part isn't working, tap to retry",
+        "diagnostics_title" to "Local Diagnostics",
+        "diagnostics_zero_pii_note" to "Stored locally on-device with zero personal data. Copy to share sanitized error info.",
+        "diagnostics_empty" to "No uncaught errors or feature faults recorded.",
+        "diagnostics_copy_btn" to "Copy Diagnostics",
+        "diagnostics_clear_btn" to "Clear",
+        "settings_diagnostics" to "Local Diagnostics",
+        "settings_diagnostics_desc" to "View or copy sanitized local error log (%d events, zero PII)",
+        "toast_diagnostics_copied" to "Diagnostics copied (zero personal data)!",
+        "toast_diagnostics_cleared" to "Diagnostics log cleared.",
+        "selftest_title" to "UnLag #selftest",
+        "selftest_running" to "Running stability self-test suite...",
+        "selftest_all_passed" to "ALL CHECKS PASSED (%d/%d)",
+        "selftest_some_failed" to "CHECKS NEED ATTENTION (%d/%d)",
+        "selftest_duration_fmt" to "Completed in %dms · Non-destructive isolated checks",
+        "selftest_rerun_btn" to "Re-run Checks",
+        "copy_short_btn" to "Copy",
+        "selftest_open_diagnostics_btn" to "Open Local Diagnostics (%d events)",
+        "toast_selftest_copied" to "Self-test report copied!"
     )
 
     private val hinglishStrings = mapOf(
@@ -505,7 +529,9 @@ object Localization {
         "app_tagline" to "Aapke GPU ke hisaab se tuned PC game settings.",
         "intro_tagline" to "ZERO LAG · SMOOTH FRAMES",
         "intro_enter" to "SHURU KAREIN",
-        "intro_logo_cd" to "UnLag Animated Logo — Shuru karne ke liye tap karein",
+        "intro_logo_cd" to "UnLag Animated Logo — Pulse burst ke liye tap karein",
+        "intro_tap_pulse_hint" to "PULSE KE LIYE TAP · TILT KE LIYE DRAG",
+        "intro_pulse_active_fmt" to "%d HZ · PULSE OVERCLOCK x%d",
         "cockpit_subtitle" to "PC PERFORMANCE COCKPIT",
         "beta" to "BETA",
         "back_to_games" to "Games par wapas jaayein",
@@ -949,6 +975,28 @@ object Localization {
         "inv_analytics" to "Usage Counters (Bina Cookies / Bina PII)",
         "inv_analytics_val" to "PC saved: %d · Games khole: %d · Copy: %d · Share: %d · Helped Yes/No: %d/%d",
         "diag_daily_limit_error" to "Aaj ki daily AI limit poori ho gayi hai. Kal 00:00 UTC par reset hoga — neeche Offline Rule Tips try karein.",
-        "diag_explainer_disabled_error" to "AI explainer abhi band hai. Neeche Offline Rule Tips use karein."
+        "diag_explainer_disabled_error" to "AI explainer abhi band hai. Neeche Offline Rule Tips use karein.",
+        "diag_in_flight_error" to "Ek diagnostic check pehle se chal raha hai. Kripya thoda rukiyega.",
+
+        // Stage: Stability (Error Boundaries, Diagnostics & #selftest)
+        "feature_error_fallback_title" to "This part isn't working, tap to retry",
+        "diagnostics_title" to "Local Diagnostics",
+        "diagnostics_zero_pii_note" to "Sirf aapke device par bina kisi personal data ke saved. Sanitized error report copy karein.",
+        "diagnostics_empty" to "Koi uncaught error ya feature fault record nahi hua.",
+        "diagnostics_copy_btn" to "Diagnostics Copy Karein",
+        "diagnostics_clear_btn" to "Clear",
+        "settings_diagnostics" to "Local Diagnostics",
+        "settings_diagnostics_desc" to "Sanitized local error log dekhein ya copy karein (%d events, zero PII)",
+        "toast_diagnostics_copied" to "Diagnostics copy ho gaya (zero personal data)!",
+        "toast_diagnostics_cleared" to "Diagnostics log clear ho gaya.",
+        "selftest_title" to "UnLag #selftest",
+        "selftest_running" to "Stability self-test suite chal raha hai...",
+        "selftest_all_passed" to "SABHI CHECKS PASS (%d/%d)",
+        "selftest_some_failed" to "KUCH CHECKS FAIL HUE (%d/%d)",
+        "selftest_duration_fmt" to "%dms mein complete · Safe isolated checks",
+        "selftest_rerun_btn" to "Dobara Chalayein",
+        "copy_short_btn" to "Copy",
+        "selftest_open_diagnostics_btn" to "Local Diagnostics Kholein (%d events)",
+        "toast_selftest_copied" to "Self-test report copy ho gaya!"
     )
 }

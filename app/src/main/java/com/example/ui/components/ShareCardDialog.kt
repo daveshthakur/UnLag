@@ -263,7 +263,12 @@ object ShareCardHelper {
         }
         canvas.drawText("• Base Preset: ${preset.basePresetTierName.uppercase()}", 64f, 576f, bodyTextPaint)
         canvas.drawText("• Expected FPS: ${preset.expectedFpsRange}", 64f, 616f, bodyTextPaint)
-        canvas.drawText("• Upscaler: ${preset.upscalerRecommendation}", 64f, 656f, bodyTextPaint)
+        val upscalerLine = if (preset.hasInGameUpscaler) {
+            "• Upscaler: ${preset.upscalerRecommendation}"
+        } else {
+            "• Rendering: Native (No in-game upscaler)"
+        }
+        canvas.drawText(upscalerLine, 64f, 656f, bodyTextPaint)
         canvas.drawText("• Est. Gain: ${preset.estimatedTotalFpsBoost}", 64f, 696f, bodyTextPaint)
 
         // Divider

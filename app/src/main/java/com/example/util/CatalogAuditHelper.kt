@@ -55,6 +55,14 @@ object CatalogAuditHelper {
                 if (game.presets.any { it.lastVerified.isBlank() }) missing.add("preset.lastVerified")
                 if (game.presets.any { it.gameVersion.isBlank() }) missing.add("preset.gameVersion")
                 if (game.presets.any { !it.source.startsWith("http") }) missing.add("preset.sourceLink")
+                val settingsByKey = game.settings.associateBy { it.key }
+                val hasMismatchedPresetValues = game.presets.any { preset ->
+                    preset.values.any { (k, v) ->
+                        val def = settingsByKey[k]
+                        def == null || def.options.none { opt -> opt.equals(v, ignoreCase = true) }
+                    }
+                }
+                if (hasMismatchedPresetValues) missing.add("preset.settingMatch")
             }
 
             val missingImage = game.imageUrl.isBlank()

@@ -27,7 +27,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
@@ -112,57 +112,12 @@ fun SettingsList(
         durationMs = 400
     )
 
-    // Partition settings into the 3 Loadout Slots: Display, Quality, Upscaling
-    val displaySettings = remember(presetResult.settings) {
-        presetResult.settings.filter { s ->
-            val key = s.key.lowercase()
-            val label = s.label.lowercase()
-            key.contains("resolution") || key.contains("vsync") || key.contains("display") ||
-                key.contains("window") || key.contains("refresh") || label.contains("resolution") ||
-                label.contains("v-sync") || label.contains("display mode") || label.contains("aspect")
-        }
-    }
-
-    val upscalingSettingsRaw = remember(presetResult.settings) {
-        presetResult.settings.filter { s ->
-            val key = s.key.lowercase()
-            val label = s.label.lowercase()
-            key.contains("dlss") || key.contains("fsr") || key.contains("xess") ||
-                key.contains("upscal") || key.contains("frame_gen") || key.contains("dynamic_res") ||
-                label.contains("dlss") || label.contains("fsr") || label.contains("xess") ||
-                label.contains("upscaler") || label.contains("frame generation") || label.contains("scaling")
-        }
-    }
-
-    val qualitySettings = remember(presetResult.settings, displaySettings, upscalingSettingsRaw) {
-        val excludeKeys = (displaySettings + upscalingSettingsRaw).map { it.key }.toSet()
-        presetResult.settings.filter { !excludeKeys.contains(it.key) }
-    }
-
-    // Ensure Slot 3 (Upscaling) always renders even if game.settings didn't define an explicit upscaler entry
-    val upscalingSettings = remember(upscalingSettingsRaw, presetResult.upscalerRecommendation, appLanguage) {
-        if (upscalingSettingsRaw.isNotEmpty()) {
-            upscalingSettingsRaw
-        } else {
-            listOf(
-                RecommendedSetting(
-                    key = "upscaler_profile",
-                    label = Localization.t("upscaling_profile_label", appLanguage),
-                    recommendedValue = presetResult.upscalerRecommendation,
-                    why = Localization.getJargonTooltip(presetResult.upscalerRecommendation, appLanguage)
-                        ?: presetResult.note,
-                    fpsImpact = "medium"
-                )
-            )
-        }
-    }
-
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // STAGE 1 ITEM 3: TUNE DIAL (5-detent slider from Max Performance to Max Quality)
-        TuneDial(
+        // STAGE 1 ITEM 3: Isolated Tune Dial Module (throttled + FeatureErrorBoundary + FeatureFlags)
+        com.example.feature.tunedial.TuneDialFeatureSlot(
             selectedPosition = tunePosition,
             onPositionSelected = onTunePositionSelected,
             appLanguage = appLanguage,
@@ -278,7 +233,7 @@ fun SettingsList(
                                 softWrap = false
                             )
                             Icon(
-                                imageVector = Icons.Default.HelpOutline,
+                                imageVector = Icons.AutoMirrored.Filled.HelpOutline,
                                 contentDescription = Localization.t("how_we_test_link", appLanguage),
                                 tint = badgeColor,
                                 modifier = Modifier.size(13.dp)
@@ -483,25 +438,29 @@ fun SettingsList(
                     }
                 }
 
-                HorizontalDivider(color = colors.border)
+                if (presetResult.hasInGameUpscaler || presetResult.frameGenRecommendation != null) {
+                    HorizontalDivider(color = colors.border)
+                }
 
-                // Upscaler recommendation banner
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Bolt,
-                        contentDescription = null,
-                        tint = colors.accentCyan,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "${Localization.t("upscaler_prefix", appLanguage)} ${presetResult.upscalerRecommendation}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.accentCyan,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                // Upscaler recommendation banner (only shown when the game supports in-game upscaling)
+                if (presetResult.hasInGameUpscaler) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Bolt,
+                            contentDescription = null,
+                            tint = colors.accentCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "${Localization.t("upscaler_prefix", appLanguage)} ${presetResult.upscalerRecommendation}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.accentCyan,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
 
                 // Frame gen note if present
@@ -544,89 +503,109 @@ fun SettingsList(
             }
         }
 
-        // STAGE 1 ITEM 2: LOADOUT CARD with Three Slots (Display, Quality, Upscaling)
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(
-                    1.5.dp,
-                    Brush.horizontalGradient(listOf(colors.accentCyan, colors.accentLime)),
-                    RoundedCornerShape(14.dp)
-                ),
-            colors = CardDefaults.cardColors(containerColor = colors.surface),
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            Column(
+        // STAGE 1 ITEM 2: Isolated LOADOUT CARD Module (FeatureErrorBoundary + FeatureFlags)
+        com.example.feature.loadout.LoadoutCardFeatureSlot(
+            settings = presetResult.settings,
+            appLanguage = appLanguage
+        ) { partitioned ->
+            val displaySettings = partitioned.displaySettings
+            val qualitySettings = partitioned.qualitySettings
+            val upscalingSettings = partitioned.upscalingSettings
+
+            Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .border(
+                        1.5.dp,
+                        Brush.horizontalGradient(listOf(colors.accentCyan, colors.accentLime)),
+                        RoundedCornerShape(14.dp)
+                    ),
+                colors = CardDefaults.cardColors(containerColor = colors.surface),
+                shape = RoundedCornerShape(14.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = null,
-                            tint = colors.accentCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = null,
+                                tint = colors.accentCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = Localization.t("tuned_loadout", appLanguage),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.text,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        val activeSlots = listOf(
+                            displaySettings.isNotEmpty(),
+                            qualitySettings.isNotEmpty(),
+                            upscalingSettings.isNotEmpty()
+                        ).count { it }.coerceAtLeast(1)
+
                         Text(
-                            text = Localization.t("tuned_loadout", appLanguage),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.text,
+                            text = if (activeSlots == 3) {
+                                Localization.t("three_slots_badge", appLanguage)
+                            } else {
+                                "$activeSlots ${if (activeSlots == 1) "SLOT" else "SLOTS"}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accentCyan,
                             fontWeight = FontWeight.Bold
                         )
                     }
 
-                    Text(
-                        text = Localization.t("three_slots_badge", appLanguage),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.accentCyan,
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (displaySettings.isNotEmpty()) {
+                        HorizontalDivider(color = colors.border)
+                        // Slot 1: DISPLAY & LATENCY
+                        LoadoutSlotSection(
+                            slotName = Localization.t("slot_1_display", appLanguage),
+                            settings = displaySettings,
+                            onShowJargonTooltip = { title, exp -> activeJargonTerm = title to exp },
+                            appLanguage = appLanguage,
+                            slotIndex = 1
+                        )
+                    }
+
+                    if (qualitySettings.isNotEmpty()) {
+                        HorizontalDivider(color = colors.border)
+                        // Slot 2: QUALITY
+                        LoadoutSlotSection(
+                            slotName = Localization.t("slot_2_quality", appLanguage),
+                            settings = qualitySettings,
+                            onShowJargonTooltip = { title, exp -> activeJargonTerm = title to exp },
+                            appLanguage = appLanguage,
+                            slotIndex = 2
+                        )
+                    }
+
+                    if (upscalingSettings.isNotEmpty()) {
+                        HorizontalDivider(color = colors.border)
+                        // Slot 3: UPSCALING
+                        LoadoutSlotSection(
+                            slotName = Localization.t("slot_3_upscaling", appLanguage),
+                            settings = upscalingSettings,
+                            onShowJargonTooltip = { title, exp -> activeJargonTerm = title to exp },
+                            appLanguage = appLanguage,
+                            slotIndex = 3
+                        )
+                    }
                 }
-
-                if (displaySettings.isNotEmpty()) {
-                    HorizontalDivider(color = colors.border)
-                    // Slot 1: DISPLAY
-                    LoadoutSlotSection(
-                        slotName = Localization.t("slot_1_display", appLanguage),
-                        settings = displaySettings,
-                        onShowJargonTooltip = { title, exp -> activeJargonTerm = title to exp },
-                        appLanguage = appLanguage,
-                        slotIndex = 1
-                    )
-                }
-
-                if (qualitySettings.isNotEmpty()) {
-                    HorizontalDivider(color = colors.border)
-                    // Slot 2: QUALITY
-                    LoadoutSlotSection(
-                        slotName = Localization.t("slot_2_quality", appLanguage),
-                        settings = qualitySettings,
-                        onShowJargonTooltip = { title, exp -> activeJargonTerm = title to exp },
-                        appLanguage = appLanguage,
-                        slotIndex = 2
-                    )
-                }
-
-                HorizontalDivider(color = colors.border)
-
-                // Slot 3: UPSCALING
-                LoadoutSlotSection(
-                    slotName = Localization.t("slot_3_upscaling", appLanguage),
-                    settings = upscalingSettings,
-                    onShowJargonTooltip = { title, exp -> activeJargonTerm = title to exp },
-                    appLanguage = appLanguage,
-                    slotIndex = 3
-                )
             }
         }
 
@@ -744,7 +723,9 @@ fun SettingsList(
                     }
                 }
 
-                if (sideBySide) {
+                if (!com.example.core.FeatureFlags.shareCard) {
+                    copyButton(Modifier.fillMaxWidth())
+                } else if (sideBySide) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -764,50 +745,51 @@ fun SettingsList(
                 }
             }
 
-            // Secondary Full-Width Lag Detective Button
-            Button(
-                onClick = onOpenLagDiagnosis,
-                interactionSource = lagButtonInteractionSource,
-                modifier = Modifier
-                    .testTag("why_am_i_lagging_button")
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-                    .accessibleFocusRing(colors.focusRing, RoundedCornerShape(12.dp))
-                    .pressScaleEffect(lagButtonInteractionSource, isReducedMotion, targetScale = 0.97f, durationMs = 100),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.surfaceElevated,
-                    contentColor = colors.accentViolet
-                ),
-                shape = RoundedCornerShape(12.dp),
-                border = ButtonDefaults.outlinedButtonBorder(enabled = true).copy(
-                    brush = SolidColor(colors.accentViolet)
-                )
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Info,
-                    contentDescription = null,
-                    tint = colors.accentViolet,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = Localization.t("why_am_i_lagging", appLanguage),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.accentViolet
-                )
+            // Secondary Full-Width Lag Detective Button (gated by FeatureFlags.lagDetective)
+            if (com.example.core.FeatureFlags.lagDetective) {
+                Button(
+                    onClick = onOpenLagDiagnosis,
+                    interactionSource = lagButtonInteractionSource,
+                    modifier = Modifier
+                        .testTag("why_am_i_lagging_button")
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .accessibleFocusRing(colors.focusRing, RoundedCornerShape(12.dp))
+                        .pressScaleEffect(lagButtonInteractionSource, isReducedMotion, targetScale = 0.97f, durationMs = 100),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.surfaceElevated,
+                        contentColor = colors.accentViolet
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    border = ButtonDefaults.outlinedButtonBorder(enabled = true).copy(
+                        brush = SolidColor(colors.accentViolet)
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = colors.accentViolet,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = Localization.t("why_am_i_lagging", appLanguage),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.accentViolet
+                    )
+                }
             }
         }
 
-        // MY WINS POST-COPY PROMPT ("Did it help?")
-        if (showPostCopyWinPrompt) {
-            PostCopyDidItHelpCard(
-                gameTitle = gameName.ifBlank { Localization.t("this_game", appLanguage) },
-                appLanguage = appLanguage,
-                onLogWin = onLogWin,
-                onDismiss = onDismissPostCopyWinPrompt
-            )
-        }
+        // Isolated MY WINS POST-COPY PROMPT ("Did it help?")
+        com.example.feature.mywins.MyWinsPostCopyFeatureSlot(
+            visible = showPostCopyWinPrompt,
+            gameName = gameName,
+            appLanguage = appLanguage,
+            onLogWin = onLogWin,
+            onDismiss = onDismissPostCopyWinPrompt
+        )
 
         // Community Reports Feedback (responsive FlowRow for 320dp+)
         Card(

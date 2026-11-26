@@ -153,8 +153,9 @@ fun HomeScreen(
     val colors = LocalAppColors.current
     val lang = appLanguage
     val isReducedMotion = rememberIsReducedMotion()
+    val isLifecycleResumed = com.example.util.rememberIsLifecycleResumed()
 
-    val logoPulseScaleState: androidx.compose.runtime.State<Float> = if (isReducedMotion) {
+    val logoPulseScaleState: androidx.compose.runtime.State<Float> = if (isReducedMotion || !isLifecycleResumed) {
         remember { androidx.compose.runtime.mutableFloatStateOf(1.0f) }
     } else {
         val infiniteTransition = rememberInfiniteTransition(label = "brand_logo_ambient")
@@ -298,18 +299,20 @@ fun HomeScreen(
                         }
                     },
                     actions = {
-                        IconButton(
-                            onClick = onOpenProfileSheet,
-                            modifier = Modifier
-                                .testTag("open_profile_badges_button")
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                .accessibleFocusRing(colors.focusRing, CircleShape)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MilitaryTech,
-                                contentDescription = Localization.t("rig_rank_wins_cd", lang),
-                                tint = colors.accentVolt
-                            )
+                        if (com.example.core.FeatureFlags.badges) {
+                            IconButton(
+                                onClick = onOpenProfileSheet,
+                                modifier = Modifier
+                                    .testTag("open_profile_badges_button")
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .accessibleFocusRing(colors.focusRing, CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MilitaryTech,
+                                    contentDescription = Localization.t("rig_rank_wins_cd", lang),
+                                    tint = colors.accentVolt
+                                )
+                            }
                         }
                         IconButton(
                             onClick = onOpenSettingsDialog,
@@ -499,21 +502,26 @@ fun HomeScreen(
                         .weight(1f)
                 ) {
                     // Hero Centerpiece: Rising Arc FPS Meter & Live Rig Telemetry HUD
-                    if (searchQuery.isBlank()) {
+                    if (searchQuery.isBlank() && com.example.core.FeatureFlags.rigRank) {
                         item(
                             key = "hero_telemetry",
                             span = { GridItemSpan(colCount) },
                             contentType = { "hero" }
                         ) {
-                            FpsArcGaugeHero(
-                                pc = pcConfig,
-                                onEditSpecs = onOpenPcDialog,
-                                onRankClick = onOpenProfileSheet,
-                                onToggleMode = onTogglePresetMode,
-                                onCycleTargetFps = onCycleTargetFps,
-                                appLanguage = lang,
-                                modifier = Modifier.padding(bottom = 2.dp)
-                            )
+                            com.example.core.FeatureErrorBoundary(
+                                featureKey = "rig_rank_hero",
+                                appLanguage = lang
+                            ) {
+                                FpsArcGaugeHero(
+                                    pc = pcConfig,
+                                    onEditSpecs = safeAction(onOpenPcDialog),
+                                    onRankClick = safeAction(onOpenProfileSheet),
+                                    onToggleMode = safeAction(onTogglePresetMode),
+                                    onCycleTargetFps = safeAction(onCycleTargetFps),
+                                    appLanguage = lang,
+                                    modifier = Modifier.padding(bottom = 2.dp)
+                                )
+                            }
                         }
                     }
 

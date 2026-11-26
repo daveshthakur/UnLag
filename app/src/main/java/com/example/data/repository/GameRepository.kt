@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import com.example.core.SafeStorage
 import com.example.data.model.CommunityFeedback
 import com.example.data.model.CpuTier
 import com.example.data.model.Game
@@ -25,12 +26,12 @@ import java.util.Locale
 import java.util.TimeZone
 
 enum class AnalyticsEvent(val prefKey: String, val jsonName: String) {
-    PC_SAVED("unlag.v1.analytics.pc_saved", "pc_saved"),
-    GAME_OPENED("unlag.v1.analytics.game_opened", "game_opened"),
-    LOADOUT_COPIED("unlag.v1.analytics.loadout_copied", "loadout_copied"),
-    SHARE_CLICKED("unlag.v1.analytics.share_clicked", "share_clicked"),
-    HELPED_YES("unlag.v1.analytics.helped_yes", "helped_yes"),
-    HELPED_NO("unlag.v1.analytics.helped_no", "helped_no")
+    PC_SAVED("pc_saved", "pc_saved"),
+    GAME_OPENED("game_opened", "game_opened"),
+    LOADOUT_COPIED("loadout_copied", "loadout_copied"),
+    SHARE_CLICKED("share_clicked", "share_clicked"),
+    HELPED_YES("helped_yes", "helped_yes"),
+    HELPED_NO("helped_no", "helped_no")
 }
 
 data class AnalyticsSummary(
@@ -54,35 +55,41 @@ data class AiQuotaStatus(
         get() = isExplainerEnabled && remainingToday > 0
 }
 
-class GameRepository(private val context: Context) {
+class GameRepository(
+    private val context: Context,
+    private val storage: SafeStorage = SafeStorage(context.applicationContext)
+) {
 
     companion object {
-        private const val PREFS_NAME = "unlag.v1.prefs"
-        private const val LEGACY_PREFS_NAME = "fps_fixer_prefs"
+        private const val DOMAIN_PC = "pc_config"
+        private const val DOMAIN_PREFS = "prefs"
+        private const val DOMAIN_REPORTS = "reports"
+        private const val DOMAIN_VOTES = "votes"
+        private const val DOMAIN_ANALYTICS = "analytics"
+        private const val DOMAIN_AI_QUOTA = "ai_quota"
 
-        private const val KEY_GPU_SERIES = "unlag.v1.pc_config.gpu_series"
-        private const val KEY_GPU_MODEL = "unlag.v1.pc_config.gpu_model"
-        private const val KEY_VRAM_GB = "unlag.v1.pc_config.vram_gb"
-        private const val KEY_CPU_TIER = "unlag.v1.pc_config.cpu_tier"
-        private const val KEY_RAM_GB = "unlag.v1.pc_config.ram_gb"
-        private const val KEY_RESOLUTION = "unlag.v1.pc_config.resolution"
-        private const val KEY_TARGET_FPS = "unlag.v1.pc_config.target_fps"
-        private const val KEY_PRESET_MODE = "unlag.v1.pc_config.preset_mode"
+        private const val KEY_GPU_SERIES = "gpu_series"
+        private const val KEY_GPU_MODEL = "gpu_model"
+        private const val KEY_VRAM_GB = "vram_gb"
+        private const val KEY_CPU_TIER = "cpu_tier"
+        private const val KEY_RAM_GB = "ram_gb"
+        private const val KEY_RESOLUTION = "resolution"
+        private const val KEY_TARGET_FPS = "target_fps"
+        private const val KEY_PRESET_MODE = "preset_mode"
 
-        private const val KEY_FIRST_LAUNCH_DONE = "unlag.v1.prefs.first_launch_done"
-        private const val KEY_DISCLAIMER_DISMISSED = "unlag.v1.prefs.disclaimer_dismissed"
-        private const val KEY_SHORTCUT_PROMPT_DISMISSED = "unlag.v1.prefs.shortcut_prompt_dismissed"
-        private const val KEY_THEME_MODE = "unlag.v1.prefs.theme_mode"
-        private const val KEY_UI_LANGUAGE = "unlag.v1.prefs.ui_language"
+        private const val KEY_FIRST_LAUNCH_DONE = "first_launch_done"
+        private const val KEY_DISCLAIMER_DISMISSED = "disclaimer_dismissed"
+        private const val KEY_SHORTCUT_PROMPT_DISMISSED = "shortcut_prompt_dismissed"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_UI_LANGUAGE = "ui_language"
+        private const val KEY_AI_EXPLAINER_OVERRIDE = "ai_explainer_override"
 
-        private const val KEY_REQUESTED_GAMES = "unlag.v1.reports.requested_games"
-        private const val KEY_FEEDBACK_JSON = "unlag.v1.reports.feedback_json"
-        private const val KEY_PRESET_REPORTS_JSON = "unlag.v1.reports.wrong_preset_json"
-        private const val KEY_VOTES_PREFIX = "unlag.v1.votes."
-        private const val KEY_MIGRATED_FROM_LEGACY = "unlag.v1.meta.migrated"
-        private const val KEY_AI_QUOTA_DATE = "unlag.v1.ai_quota.utc_date"
-        private const val KEY_AI_QUOTA_COUNT = "unlag.v1.ai_quota.count"
-        private const val KEY_AI_EXPLAINER_OVERRIDE = "unlag.v1.prefs.ai_explainer_override"
+        private const val KEY_REQUESTED_GAMES = "requested_games"
+        private const val KEY_FEEDBACK_JSON = "feedback_json"
+        private const val KEY_PRESET_REPORTS_JSON = "wrong_preset_json"
+
+        private const val KEY_AI_QUOTA_DATE = "utc_date"
+        private const val KEY_AI_QUOTA_COUNT = "count"
         private const val MAX_STORED_REPORTS = 100
 
         private val utcDateFormatter = object : ThreadLocal<SimpleDateFormat>() {
@@ -95,12 +102,6 @@ class GameRepository(private val context: Context) {
     }
 
     private val storageLock = Any()
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val legacyPrefs = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
-
-    init {
-        migrateLegacyPrefsIfNeeded()
-    }
 
     private val _pcConfig = MutableStateFlow(loadPcConfig())
     val pcConfig: StateFlow<UserPcConfig> = _pcConfig.asStateFlow()
@@ -118,39 +119,6 @@ class GameRepository(private val context: Context) {
     val aiQuotaStatus: StateFlow<AiQuotaStatus> = _aiQuotaStatus.asStateFlow()
 
     private var cachedGames: List<Game>? = null
-
-    private fun migrateLegacyPrefsIfNeeded() {
-        try {
-            if (prefs.getBoolean(KEY_MIGRATED_FROM_LEGACY, false)) return
-            if (legacyPrefs.all.isEmpty()) {
-                prefs.edit().putBoolean(KEY_MIGRATED_FROM_LEGACY, true).apply()
-                return
-            }
-            val edit = prefs.edit()
-            legacyPrefs.getString("gpu_series", null)?.let { edit.putString(KEY_GPU_SERIES, it) }
-            legacyPrefs.getString("gpu_model", null)?.let { edit.putString(KEY_GPU_MODEL, it) }
-            if (legacyPrefs.contains("vram_gb")) edit.putInt(KEY_VRAM_GB, legacyPrefs.getInt("vram_gb", 12))
-            if (legacyPrefs.contains("cpu_tier")) edit.putInt(KEY_CPU_TIER, legacyPrefs.getInt("cpu_tier", 1))
-            if (legacyPrefs.contains("ram_gb")) edit.putInt(KEY_RAM_GB, legacyPrefs.getInt("ram_gb", 16))
-            legacyPrefs.getString("resolution", null)?.let { edit.putString(KEY_RESOLUTION, it) }
-            if (legacyPrefs.contains("target_fps")) edit.putInt(KEY_TARGET_FPS, legacyPrefs.getInt("target_fps", 60))
-            if (legacyPrefs.contains("preset_mode")) edit.putInt(KEY_PRESET_MODE, legacyPrefs.getInt("preset_mode", 0))
-            if (legacyPrefs.contains("has_completed_first_launch")) {
-                edit.putBoolean(KEY_FIRST_LAUNCH_DONE, legacyPrefs.getBoolean("has_completed_first_launch", false))
-            }
-            if (legacyPrefs.contains("disclaimer_banner_dismissed")) {
-                edit.putBoolean(KEY_DISCLAIMER_DISMISSED, legacyPrefs.getBoolean("disclaimer_banner_dismissed", false))
-            }
-            legacyPrefs.getString("app_theme_mode", null)?.let { edit.putString(KEY_THEME_MODE, it) }
-            legacyPrefs.getString("app_ui_language", null)?.let { edit.putString(KEY_UI_LANGUAGE, it) }
-            legacyPrefs.getStringSet("requested_games", null)?.let { edit.putStringSet(KEY_REQUESTED_GAMES, it) }
-            legacyPrefs.getString("user_feedback_submissions_json", null)?.let { edit.putString(KEY_FEEDBACK_JSON, it) }
-            legacyPrefs.getString("wrong_preset_reports_json", null)?.let { edit.putString(KEY_PRESET_REPORTS_JSON, it) }
-            edit.putBoolean(KEY_MIGRATED_FROM_LEGACY, true).apply()
-        } catch (_: Exception) {
-            // Ignore malformed legacy state cleanly
-        }
-    }
 
     suspend fun getGames(): List<Game> = withContext(Dispatchers.IO) {
         cachedGames?.let { return@withContext it }
@@ -263,6 +231,16 @@ class GameRepository(private val context: Context) {
                 else -> null
             }
 
+            val upscalersArr = obj.optJSONArray("supportedUpscalers")
+            val supportedUpscalers = if (upscalersArr != null) {
+                (0 until upscalersArr.length()).mapNotNull { idx ->
+                    upscalersArr.optString(idx)?.trim()?.takeIf { it.isNotEmpty() }
+                }
+            } else {
+                null
+            }
+            val supportsFrameGen = obj.optBoolean("supportsFrameGen", false)
+
             gamesList.add(
                 Game(
                     id = gameId,
@@ -280,7 +258,9 @@ class GameRepository(private val context: Context) {
                     trending = obj.optBoolean("trending", false),
                     storeVerified = obj.optBoolean("storeVerified", false),
                     stores = parsedStores,
-                    patchAlert = patchAlert
+                    patchAlert = patchAlert,
+                    supportedUpscalers = supportedUpscalers,
+                    supportsFrameGen = supportsFrameGen
                 )
             )
         }
@@ -290,69 +270,47 @@ class GameRepository(private val context: Context) {
     }
 
     private fun loadPcConfig(): UserPcConfig {
-        return try {
-            val series = prefs.getString(KEY_GPU_SERIES, "RTX 30 Series") ?: "RTX 30 Series"
-            val model = prefs.getString(KEY_GPU_MODEL, "GeForce RTX 3060") ?: "GeForce RTX 3060"
-            val vram = prefs.getInt(KEY_VRAM_GB, 12).coerceIn(2, 64)
-            val cpu = CpuTier.entries.getOrElse(prefs.getInt(KEY_CPU_TIER, 1)) { CpuTier.MID }
-            val ram = prefs.getInt(KEY_RAM_GB, 16).coerceIn(4, 256)
-            val resRaw = prefs.getString(KEY_RESOLUTION, "1080p") ?: "1080p"
-            val res = if (resRaw in listOf("1080p", "1440p", "4K")) resRaw else "1080p"
-            val fps = prefs.getInt(KEY_TARGET_FPS, 60).coerceIn(30, 360)
-            val mode = PresetMode.entries.getOrElse(prefs.getInt(KEY_PRESET_MODE, 0)) { PresetMode.BALANCED }
+        val series = storage.getString(DOMAIN_PC, KEY_GPU_SERIES, "RTX 30 Series")
+        val model = storage.getString(DOMAIN_PC, KEY_GPU_MODEL, "GeForce RTX 3060")
+        val vram = storage.getInt(DOMAIN_PC, KEY_VRAM_GB, 12).coerceIn(2, 64)
+        val cpu = CpuTier.entries.getOrElse(storage.getInt(DOMAIN_PC, KEY_CPU_TIER, 1)) { CpuTier.MID }
+        val ram = storage.getInt(DOMAIN_PC, KEY_RAM_GB, 16).coerceIn(4, 256)
+        val resRaw = storage.getString(DOMAIN_PC, KEY_RESOLUTION, "1080p")
+        val res = if (resRaw in listOf("1080p", "1440p", "4K")) resRaw else "1080p"
+        val fps = storage.getInt(DOMAIN_PC, KEY_TARGET_FPS, 60).coerceIn(30, 360)
+        val mode = PresetMode.entries.getOrElse(storage.getInt(DOMAIN_PC, KEY_PRESET_MODE, 0)) { PresetMode.BALANCED }
 
-            UserPcConfig(
-                gpuSeries = series,
-                gpuModel = model,
-                vramGb = vram,
-                cpuTier = cpu,
-                ramGb = ram,
-                resolution = res,
-                targetFps = fps,
-                presetMode = mode
-            )
-        } catch (_: Exception) {
-            UserPcConfig(
-                gpuSeries = "RTX 30 Series",
-                gpuModel = "GeForce RTX 3060",
-                vramGb = 12,
-                cpuTier = CpuTier.MID,
-                ramGb = 16,
-                resolution = "1080p",
-                targetFps = 60,
-                presetMode = PresetMode.BALANCED
-            )
-        }
+        return UserPcConfig(
+            gpuSeries = series,
+            gpuModel = model,
+            vramGb = vram,
+            cpuTier = cpu,
+            ramGb = ram,
+            resolution = res,
+            targetFps = fps,
+            presetMode = mode
+        )
     }
 
     fun savePcConfig(config: UserPcConfig) {
-        try {
-            prefs.edit()
-                .putString(KEY_GPU_SERIES, SecuritySanitizer.sanitizeSingleLineInput(config.gpuSeries, 48))
-                .putString(KEY_GPU_MODEL, SecuritySanitizer.sanitizeSingleLineInput(config.gpuModel, 64))
-                .putInt(KEY_VRAM_GB, config.vramGb.coerceIn(2, 64))
-                .putInt(KEY_CPU_TIER, config.cpuTier.ordinal)
-                .putInt(KEY_RAM_GB, config.ramGb.coerceIn(4, 256))
-                .putString(KEY_RESOLUTION, if (config.resolution in listOf("1080p", "1440p", "4K")) config.resolution else "1080p")
-                .putInt(KEY_TARGET_FPS, config.targetFps.coerceIn(30, 360))
-                .putInt(KEY_PRESET_MODE, config.presetMode.ordinal)
-                .apply()
-        } catch (_: Exception) {
-        }
+        storage.putString(DOMAIN_PC, KEY_GPU_SERIES, SecuritySanitizer.sanitizeSingleLineInput(config.gpuSeries, 48))
+        storage.putString(DOMAIN_PC, KEY_GPU_MODEL, SecuritySanitizer.sanitizeSingleLineInput(config.gpuModel, 64))
+        storage.putInt(DOMAIN_PC, KEY_VRAM_GB, config.vramGb.coerceIn(2, 64))
+        storage.putInt(DOMAIN_PC, KEY_CPU_TIER, config.cpuTier.ordinal)
+        storage.putInt(DOMAIN_PC, KEY_RAM_GB, config.ramGb.coerceIn(4, 256))
+        storage.putString(DOMAIN_PC, KEY_RESOLUTION, if (config.resolution in listOf("1080p", "1440p", "4K")) config.resolution else "1080p")
+        storage.putInt(DOMAIN_PC, KEY_TARGET_FPS, config.targetFps.coerceIn(30, 360))
+        storage.putInt(DOMAIN_PC, KEY_PRESET_MODE, config.presetMode.ordinal)
         _pcConfig.value = config
     }
 
     fun getCommunityFeedback(gameId: String): CommunityFeedback {
         val safeId = gameId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(64)
-        return try {
-            val worked = prefs.getInt("${KEY_VOTES_PREFIX}${safeId}_worked", 42).coerceAtLeast(0)
-            val didnt = prefs.getInt("${KEY_VOTES_PREFIX}${safeId}_didnt", 3).coerceAtLeast(0)
-            val voteKey = "${KEY_VOTES_PREFIX}${safeId}_vote"
-            val userVote = if (prefs.contains(voteKey)) prefs.getInt(voteKey, 0) else null
-            CommunityFeedback(workedCount = worked, didntWorkCount = didnt, userVote = userVote)
-        } catch (_: Exception) {
-            CommunityFeedback()
-        }
+        val worked = storage.getInt(DOMAIN_VOTES, "${safeId}_worked", 42).coerceAtLeast(0)
+        val didnt = storage.getInt(DOMAIN_VOTES, "${safeId}_didnt", 3).coerceAtLeast(0)
+        val voteKey = "${safeId}_vote"
+        val userVote = if (storage.contains(DOMAIN_VOTES, voteKey)) storage.getInt(DOMAIN_VOTES, voteKey, 0) else null
+        return CommunityFeedback(workedCount = worked, didntWorkCount = didnt, userVote = userVote)
     }
 
     fun voteCommunityFeedback(gameId: String, worked: Boolean): CommunityFeedback {
@@ -375,65 +333,31 @@ class GameRepository(private val context: Context) {
             else -> if (worked) newWorked += 1 else newDidnt += 1
         }
 
-        try {
-            prefs.edit()
-                .putInt("${KEY_VOTES_PREFIX}${safeId}_worked", newWorked)
-                .putInt("${KEY_VOTES_PREFIX}${safeId}_didnt", newDidnt)
-                .putInt("${KEY_VOTES_PREFIX}${safeId}_vote", newVote)
-                .apply()
-        } catch (_: Exception) {
-        }
+        storage.putInt(DOMAIN_VOTES, "${safeId}_worked", newWorked)
+        storage.putInt(DOMAIN_VOTES, "${safeId}_didnt", newDidnt)
+        storage.putInt(DOMAIN_VOTES, "${safeId}_vote", newVote)
 
         return CommunityFeedback(newWorked, newDidnt, newVote)
     }
 
-    fun isFirstLaunch(): Boolean {
-        return try {
-            !prefs.getBoolean(KEY_FIRST_LAUNCH_DONE, false)
-        } catch (_: Exception) {
-            false
-        }
-    }
+    fun isFirstLaunch(): Boolean = !storage.getBoolean(DOMAIN_PREFS, KEY_FIRST_LAUNCH_DONE, false)
 
     fun markFirstLaunchCompleted() {
-        try {
-            prefs.edit().putBoolean(KEY_FIRST_LAUNCH_DONE, true).apply()
-        } catch (_: Exception) {
-        }
+        storage.putBoolean(DOMAIN_PREFS, KEY_FIRST_LAUNCH_DONE, true)
     }
 
-    fun isDisclaimerDismissed(): Boolean {
-        return try {
-            prefs.getBoolean(KEY_DISCLAIMER_DISMISSED, false)
-        } catch (_: Exception) {
-            false
-        }
-    }
+    fun isDisclaimerDismissed(): Boolean = storage.getBoolean(DOMAIN_PREFS, KEY_DISCLAIMER_DISMISSED, false)
 
-    fun dismissDisclaimerBanner() {
-        setDisclaimerDismissed(true)
-    }
+    fun dismissDisclaimerBanner() = setDisclaimerDismissed(true)
 
     fun setDisclaimerDismissed(dismissed: Boolean) {
-        try {
-            prefs.edit().putBoolean(KEY_DISCLAIMER_DISMISSED, dismissed).apply()
-        } catch (_: Exception) {
-        }
+        storage.putBoolean(DOMAIN_PREFS, KEY_DISCLAIMER_DISMISSED, dismissed)
     }
 
-    fun isShortcutPromptDismissed(): Boolean {
-        return try {
-            prefs.getBoolean(KEY_SHORTCUT_PROMPT_DISMISSED, false)
-        } catch (_: Exception) {
-            false
-        }
-    }
+    fun isShortcutPromptDismissed(): Boolean = storage.getBoolean(DOMAIN_PREFS, KEY_SHORTCUT_PROMPT_DISMISSED, false)
 
     fun setShortcutPromptDismissed(dismissed: Boolean) {
-        try {
-            prefs.edit().putBoolean(KEY_SHORTCUT_PROMPT_DISMISSED, dismissed).apply()
-        } catch (_: Exception) {
-        }
+        storage.putBoolean(DOMAIN_PREFS, KEY_SHORTCUT_PROMPT_DISMISSED, dismissed)
     }
 
     fun saveGameRequest(query: String) = submitGameRequest(query)
@@ -444,24 +368,16 @@ class GameRepository(private val context: Context) {
     fun submitGameRequest(query: String) {
         val clean = SecuritySanitizer.sanitizeSingleLineInput(query, SecuritySanitizer.MAX_SEARCH_LENGTH).trim()
         if (clean.isBlank()) return
-        try {
-            val existing = prefs.getStringSet(KEY_REQUESTED_GAMES, emptySet()) ?: emptySet()
-            val updated = existing.toMutableSet()
-            if (updated.size < 50) {
-                updated.add(clean)
-                prefs.edit().putStringSet(KEY_REQUESTED_GAMES, updated).apply()
-            }
-        } catch (_: Exception) {
+        val existing = storage.getStringSet(DOMAIN_REPORTS, KEY_REQUESTED_GAMES, emptySet())
+        val updated = existing.toMutableSet()
+        if (updated.size < 50) {
+            updated.add(clean)
+            storage.putStringSet(DOMAIN_REPORTS, KEY_REQUESTED_GAMES, updated)
         }
     }
 
-    fun getRequestedGames(): List<String> {
-        return try {
-            prefs.getStringSet(KEY_REQUESTED_GAMES, emptySet())?.toList()?.sorted() ?: emptyList()
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
+    fun getRequestedGames(): List<String> =
+        storage.getStringSet(DOMAIN_REPORTS, KEY_REQUESTED_GAMES, emptySet()).toList().sorted()
 
     fun submitFeedback(gameTitle: String, pcSpecs: String, issue: String): UserFeedbackSubmission {
         val id = java.util.UUID.randomUUID().toString().take(8)
@@ -472,57 +388,43 @@ class GameRepository(private val context: Context) {
         val submission = UserFeedbackSubmission(id, now, safeGame, safeSpecs, safeIssue)
 
         synchronized(storageLock) {
-            try {
-                val raw = prefs.getString(KEY_FEEDBACK_JSON, "[]") ?: "[]"
-                val array = try {
-                    JSONArray(raw)
-                } catch (_: Exception) {
-                    JSONArray()
-                }
-                val obj = JSONObject().apply {
-                    put("id", submission.id)
-                    put("timestamp", submission.timestamp)
-                    put("gameTitle", submission.gameTitle)
-                    put("pcSpecs", submission.pcSpecs)
-                    put("issueDescription", submission.issueDescription)
-                }
-                array.put(obj)
-                val bounded = JSONArray()
-                val startIdx = (array.length() - MAX_STORED_REPORTS).coerceAtLeast(0)
-                for (i in startIdx until array.length()) {
-                    bounded.put(array.get(i))
-                }
-                prefs.edit().putString(KEY_FEEDBACK_JSON, bounded.toString()).apply()
-            } catch (_: Exception) {
+            val array = storage.getValidatedJsonArray(DOMAIN_REPORTS, KEY_FEEDBACK_JSON)
+            array.put(JSONObject().apply {
+                put("id", submission.id)
+                put("timestamp", submission.timestamp)
+                put("gameTitle", submission.gameTitle)
+                put("pcSpecs", submission.pcSpecs)
+                put("issueDescription", submission.issueDescription)
+            })
+            val bounded = JSONArray()
+            val startIdx = (array.length() - MAX_STORED_REPORTS).coerceAtLeast(0)
+            for (i in startIdx until array.length()) {
+                bounded.put(array.get(i))
             }
+            storage.putJsonArray(DOMAIN_REPORTS, KEY_FEEDBACK_JSON, bounded)
         }
         return submission
     }
 
     fun getAllFeedbackSubmissions(): List<UserFeedbackSubmission> {
         val list = mutableListOf<UserFeedbackSubmission>()
-        try {
-            val raw = prefs.getString(KEY_FEEDBACK_JSON, "[]") ?: "[]"
-            val array = JSONArray(raw)
-            for (i in 0 until minOf(array.length(), 100)) {
-                val obj = array.optJSONObject(i) ?: continue
-                val id = obj.optString("id", "").take(16)
-                val ts = obj.optLong("timestamp", 0L).coerceAtLeast(0L)
-                val title = SecuritySanitizer.sanitizeSingleLineInput(
-                    obj.optString("gameTitle", ""),
-                    SecuritySanitizer.MAX_GAME_TITLE_LENGTH
-                )
-                val specs = SecuritySanitizer.sanitizeSingleLineInput(obj.optString("pcSpecs", ""), 140)
-                val issue = SecuritySanitizer.sanitizeMultilineInput(
-                    obj.optString("issueDescription", ""),
-                    SecuritySanitizer.MAX_ISSUE_LENGTH
-                )
-                if (id.isNotBlank() && issue.isNotBlank()) {
-                    list.add(UserFeedbackSubmission(id, ts, title, specs, issue))
-                }
+        val array = storage.getValidatedJsonArray(DOMAIN_REPORTS, KEY_FEEDBACK_JSON)
+        for (i in 0 until minOf(array.length(), MAX_STORED_REPORTS)) {
+            val obj = array.optJSONObject(i) ?: continue
+            val id = obj.optString("id", "").take(16)
+            val ts = obj.optLong("timestamp", 0L).coerceAtLeast(0L)
+            val title = SecuritySanitizer.sanitizeSingleLineInput(
+                obj.optString("gameTitle", ""),
+                SecuritySanitizer.MAX_GAME_TITLE_LENGTH
+            )
+            val specs = SecuritySanitizer.sanitizeSingleLineInput(obj.optString("pcSpecs", ""), 140)
+            val issue = SecuritySanitizer.sanitizeMultilineInput(
+                obj.optString("issueDescription", ""),
+                SecuritySanitizer.MAX_ISSUE_LENGTH
+            )
+            if (id.isNotBlank() && issue.isNotBlank()) {
+                list.add(UserFeedbackSubmission(id, ts, title, specs, issue))
             }
-        } catch (_: Exception) {
-            list.clear()
         }
         return list
     }
@@ -547,79 +449,65 @@ class GameRepository(private val context: Context) {
         )
 
         synchronized(storageLock) {
-            try {
-                val raw = prefs.getString(KEY_PRESET_REPORTS_JSON, "[]") ?: "[]"
-                val array = try {
-                    JSONArray(raw)
-                } catch (_: Exception) {
-                    JSONArray()
-                }
-                val obj = JSONObject().apply {
-                    put("id", report.id)
-                    put("timestamp", report.timestamp)
-                    put("gameId", report.gameId)
-                    put("gameName", report.gameName)
-                    put("gpuModel", report.gpuModel)
-                    put("presetSummary", report.presetSummary)
-                    put("note", report.note)
-                }
-                array.put(obj)
-                val bounded = JSONArray()
-                val startIdx = (array.length() - MAX_STORED_REPORTS).coerceAtLeast(0)
-                for (i in startIdx until array.length()) {
-                    bounded.put(array.get(i))
-                }
-                prefs.edit().putString(KEY_PRESET_REPORTS_JSON, bounded.toString()).apply()
-            } catch (_: Exception) {
+            val array = storage.getValidatedJsonArray(DOMAIN_REPORTS, KEY_PRESET_REPORTS_JSON)
+            array.put(JSONObject().apply {
+                put("id", report.id)
+                put("timestamp", report.timestamp)
+                put("gameId", report.gameId)
+                put("gameName", report.gameName)
+                put("gpuModel", report.gpuModel)
+                put("presetSummary", report.presetSummary)
+                put("note", report.note)
+            })
+            val bounded = JSONArray()
+            val startIdx = (array.length() - MAX_STORED_REPORTS).coerceAtLeast(0)
+            for (i in startIdx until array.length()) {
+                bounded.put(array.get(i))
             }
+            storage.putJsonArray(DOMAIN_REPORTS, KEY_PRESET_REPORTS_JSON, bounded)
         }
         return report
     }
 
     fun getAllPresetReports(): List<PresetReport> {
         val list = mutableListOf<PresetReport>()
-        try {
-            val raw = prefs.getString(KEY_PRESET_REPORTS_JSON, "[]") ?: "[]"
-            val array = JSONArray(raw)
-            for (i in 0 until minOf(array.length(), 100)) {
-                val obj = array.optJSONObject(i) ?: continue
-                val id = obj.optString("id", "").take(16)
-                val ts = obj.optLong("timestamp", 0L).coerceAtLeast(0L)
-                val gameName = SecuritySanitizer.sanitizeSingleLineInput(
-                    obj.optString("gameName", ""),
-                    SecuritySanitizer.MAX_GAME_TITLE_LENGTH
-                )
-                val gpuModel = SecuritySanitizer.sanitizeSingleLineInput(obj.optString("gpuModel", ""), 64)
-                val note = SecuritySanitizer.sanitizeMultilineInput(
-                    obj.optString("note", ""),
-                    SecuritySanitizer.MAX_PRESET_NOTE_LENGTH
-                )
-                if (id.isNotBlank() && gameName.isNotBlank()) {
-                    list.add(
-                        PresetReport(
-                            id = id,
-                            timestamp = ts,
-                            gameId = SecuritySanitizer.sanitizeSingleLineInput(obj.optString("gameId", ""), 64),
-                            gameName = gameName,
-                            gpuModel = gpuModel,
-                            presetSummary = SecuritySanitizer.sanitizeSingleLineInput(
-                                obj.optString("presetSummary", ""),
-                                100
-                            ),
-                            note = note
-                        )
+        val array = storage.getValidatedJsonArray(DOMAIN_REPORTS, KEY_PRESET_REPORTS_JSON)
+        for (i in 0 until minOf(array.length(), MAX_STORED_REPORTS)) {
+            val obj = array.optJSONObject(i) ?: continue
+            val id = obj.optString("id", "").take(16)
+            val ts = obj.optLong("timestamp", 0L).coerceAtLeast(0L)
+            val gameName = SecuritySanitizer.sanitizeSingleLineInput(
+                obj.optString("gameName", ""),
+                SecuritySanitizer.MAX_GAME_TITLE_LENGTH
+            )
+            val gpuModel = SecuritySanitizer.sanitizeSingleLineInput(obj.optString("gpuModel", ""), 64)
+            val note = SecuritySanitizer.sanitizeMultilineInput(
+                obj.optString("note", ""),
+                SecuritySanitizer.MAX_PRESET_NOTE_LENGTH
+            )
+            if (id.isNotBlank() && gameName.isNotBlank()) {
+                list.add(
+                    PresetReport(
+                        id = id,
+                        timestamp = ts,
+                        gameId = SecuritySanitizer.sanitizeSingleLineInput(obj.optString("gameId", ""), 64),
+                        gameName = gameName,
+                        gpuModel = gpuModel,
+                        presetSummary = SecuritySanitizer.sanitizeSingleLineInput(
+                            obj.optString("presetSummary", ""),
+                            100
+                        ),
+                        note = note
                     )
-                }
+                )
             }
-        } catch (_: Exception) {
-            list.clear()
         }
         return list
     }
 
     fun loadThemeMode(): com.example.ui.theme.AppThemeMode {
         return try {
-            val stored = prefs.getString(KEY_THEME_MODE, "DARK") ?: "DARK"
+            val stored = storage.getString(DOMAIN_PREFS, KEY_THEME_MODE, "DARK")
             com.example.ui.theme.AppThemeMode.valueOf(stored)
         } catch (_: Exception) {
             com.example.ui.theme.AppThemeMode.DARK
@@ -627,30 +515,20 @@ class GameRepository(private val context: Context) {
     }
 
     fun saveThemeMode(mode: com.example.ui.theme.AppThemeMode) {
-        try {
-            prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
-        } catch (_: Exception) {
-        }
+        storage.putString(DOMAIN_PREFS, KEY_THEME_MODE, mode.name)
         _themeMode.value = mode
     }
 
     fun loadLanguage(): com.example.util.AppLanguage {
-        return try {
-            val stored = prefs.getString(KEY_UI_LANGUAGE, "ENGLISH") ?: "ENGLISH"
-            when (stored) {
-                "HINGLISH" -> com.example.util.AppLanguage.HINGLISH
-                else -> com.example.util.AppLanguage.ENGLISH
-            }
-        } catch (_: Exception) {
-            com.example.util.AppLanguage.ENGLISH
+        val stored = storage.getString(DOMAIN_PREFS, KEY_UI_LANGUAGE, "ENGLISH")
+        return when (stored) {
+            "HINGLISH" -> com.example.util.AppLanguage.HINGLISH
+            else -> com.example.util.AppLanguage.ENGLISH
         }
     }
 
     fun saveLanguage(language: com.example.util.AppLanguage) {
-        try {
-            prefs.edit().putString(KEY_UI_LANGUAGE, language.name).apply()
-        } catch (_: Exception) {
-        }
+        storage.putString(DOMAIN_PREFS, KEY_UI_LANGUAGE, language.name)
         _appLanguage.value = language
     }
 
@@ -662,6 +540,7 @@ class GameRepository(private val context: Context) {
 
         val root = JSONObject().apply {
             put("schemaVersion", "unlag.v1")
+            put("storageSchemaVersion", SafeStorage.CURRENT_SCHEMA_VERSION)
             put("exportedAtMillis", System.currentTimeMillis())
             put("personalDataCollected", false)
             put("pcProfile", JSONObject().apply {
@@ -726,28 +605,21 @@ class GameRepository(private val context: Context) {
 
     fun trackAnalyticsEvent(event: AnalyticsEvent) {
         synchronized(storageLock) {
-            try {
-                val nextCount = prefs.getInt(event.prefKey, 0).coerceAtLeast(0) + 1
-                prefs.edit().putInt(event.prefKey, nextCount).apply()
-            } catch (_: Exception) {
-            }
+            val nextCount = storage.getInt(DOMAIN_ANALYTICS, event.prefKey, 0).coerceAtLeast(0) + 1
+            storage.putInt(DOMAIN_ANALYTICS, event.prefKey, nextCount)
             _analyticsSummary.value = loadAnalyticsSummary()
         }
     }
 
     private fun loadAnalyticsSummary(): AnalyticsSummary {
-        return try {
-            AnalyticsSummary(
-                pcSaved = prefs.getInt(AnalyticsEvent.PC_SAVED.prefKey, 0).coerceAtLeast(0),
-                gameOpened = prefs.getInt(AnalyticsEvent.GAME_OPENED.prefKey, 0).coerceAtLeast(0),
-                loadoutCopied = prefs.getInt(AnalyticsEvent.LOADOUT_COPIED.prefKey, 0).coerceAtLeast(0),
-                shareClicked = prefs.getInt(AnalyticsEvent.SHARE_CLICKED.prefKey, 0).coerceAtLeast(0),
-                helpedYes = prefs.getInt(AnalyticsEvent.HELPED_YES.prefKey, 0).coerceAtLeast(0),
-                helpedNo = prefs.getInt(AnalyticsEvent.HELPED_NO.prefKey, 0).coerceAtLeast(0)
-            )
-        } catch (_: Exception) {
-            AnalyticsSummary()
-        }
+        return AnalyticsSummary(
+            pcSaved = storage.getInt(DOMAIN_ANALYTICS, AnalyticsEvent.PC_SAVED.prefKey, 0).coerceAtLeast(0),
+            gameOpened = storage.getInt(DOMAIN_ANALYTICS, AnalyticsEvent.GAME_OPENED.prefKey, 0).coerceAtLeast(0),
+            loadoutCopied = storage.getInt(DOMAIN_ANALYTICS, AnalyticsEvent.LOADOUT_COPIED.prefKey, 0).coerceAtLeast(0),
+            shareClicked = storage.getInt(DOMAIN_ANALYTICS, AnalyticsEvent.SHARE_CLICKED.prefKey, 0).coerceAtLeast(0),
+            helpedYes = storage.getInt(DOMAIN_ANALYTICS, AnalyticsEvent.HELPED_YES.prefKey, 0).coerceAtLeast(0),
+            helpedNo = storage.getInt(DOMAIN_ANALYTICS, AnalyticsEvent.HELPED_NO.prefKey, 0).coerceAtLeast(0)
+        )
     }
 
     fun currentUtcDay(nowMillis: Long = System.currentTimeMillis()): String {
@@ -761,36 +633,25 @@ class GameRepository(private val context: Context) {
         val today = currentUtcDay(nowMillis)
         val limit = AppConfig.DEFAULT_DAILY_GEMINI_LIMIT
         return synchronized(storageLock) {
-            try {
-                val enabledOverride = if (prefs.contains(KEY_AI_EXPLAINER_OVERRIDE)) {
-                    prefs.getBoolean(KEY_AI_EXPLAINER_OVERRIDE, AppConfig.BUILD_AI_EXPLAINER_ENABLED)
-                } else {
-                    AppConfig.BUILD_AI_EXPLAINER_ENABLED
-                }
-                val storedDay = prefs.getString(KEY_AI_QUOTA_DATE, today) ?: today
-                val usedToday = if (storedDay == today) {
-                    prefs.getInt(KEY_AI_QUOTA_COUNT, 0).coerceAtLeast(0)
-                } else {
-                    prefs.edit()
-                        .putString(KEY_AI_QUOTA_DATE, today)
-                        .putInt(KEY_AI_QUOTA_COUNT, 0)
-                        .apply()
-                    0
-                }
-                AiQuotaStatus(
-                    usedToday = usedToday,
-                    dailyLimit = limit,
-                    isExplainerEnabled = enabledOverride && AppConfig.BUILD_AI_EXPLAINER_ENABLED,
-                    utcDate = today
-                )
-            } catch (_: Exception) {
-                AiQuotaStatus(
-                    usedToday = 0,
-                    dailyLimit = limit,
-                    isExplainerEnabled = AppConfig.BUILD_AI_EXPLAINER_ENABLED,
-                    utcDate = today
-                )
+            val enabledOverride = if (storage.contains(DOMAIN_PREFS, KEY_AI_EXPLAINER_OVERRIDE)) {
+                storage.getBoolean(DOMAIN_PREFS, KEY_AI_EXPLAINER_OVERRIDE, AppConfig.BUILD_AI_EXPLAINER_ENABLED)
+            } else {
+                AppConfig.BUILD_AI_EXPLAINER_ENABLED
             }
+            val storedDay = storage.getString(DOMAIN_AI_QUOTA, KEY_AI_QUOTA_DATE, today).ifBlank { today }
+            val usedToday = if (storedDay == today) {
+                storage.getInt(DOMAIN_AI_QUOTA, KEY_AI_QUOTA_COUNT, 0).coerceAtLeast(0)
+            } else {
+                storage.putString(DOMAIN_AI_QUOTA, KEY_AI_QUOTA_DATE, today)
+                storage.putInt(DOMAIN_AI_QUOTA, KEY_AI_QUOTA_COUNT, 0)
+                0
+            }
+            AiQuotaStatus(
+                usedToday = usedToday,
+                dailyLimit = limit,
+                isExplainerEnabled = enabledOverride && AppConfig.BUILD_AI_EXPLAINER_ENABLED,
+                utcDate = today
+            )
         }
     }
 
@@ -808,13 +669,8 @@ class GameRepository(private val context: Context) {
                 return@synchronized false
             }
             val nextUsed = status.usedToday + 1
-            try {
-                prefs.edit()
-                    .putString(KEY_AI_QUOTA_DATE, status.utcDate)
-                    .putInt(KEY_AI_QUOTA_COUNT, nextUsed)
-                    .apply()
-            } catch (_: Exception) {
-            }
+            storage.putString(DOMAIN_AI_QUOTA, KEY_AI_QUOTA_DATE, status.utcDate)
+            storage.putInt(DOMAIN_AI_QUOTA, KEY_AI_QUOTA_COUNT, nextUsed)
             _aiQuotaStatus.value = status.copy(usedToday = nextUsed)
             true
         }
@@ -822,20 +678,13 @@ class GameRepository(private val context: Context) {
 
     fun setAiExplainerEnabled(enabled: Boolean) {
         synchronized(storageLock) {
-            try {
-                prefs.edit().putBoolean(KEY_AI_EXPLAINER_OVERRIDE, enabled).apply()
-            } catch (_: Exception) {
-            }
+            storage.putBoolean(DOMAIN_PREFS, KEY_AI_EXPLAINER_OVERRIDE, enabled)
             _aiQuotaStatus.value = loadAiQuotaStatus()
         }
     }
 
     fun resetAllData() {
-        try {
-            prefs.edit().clear().apply()
-            legacyPrefs.edit().clear().apply()
-        } catch (_: Exception) {
-        }
+        storage.clearAll(includeLegacyStores = true)
         _pcConfig.value = loadPcConfig()
         _themeMode.value = com.example.ui.theme.AppThemeMode.DARK
         _appLanguage.value = com.example.util.AppLanguage.ENGLISH

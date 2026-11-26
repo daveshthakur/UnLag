@@ -47,9 +47,10 @@ sealed interface DiagnosisUiState {
 @OptIn(FlowPreview::class)
 class FpsFixerViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = GameRepository(application)
-    private val winsRepository = WinsRepository(application)
-    private val badgeRepository = BadgeRepository(application)
+    private val safeStorage = com.example.core.SafeStorage.getInstance(application)
+    private val repository = GameRepository(application, safeStorage)
+    private val winsRepository = WinsRepository(application, safeStorage)
+    private val badgeRepository = BadgeRepository(application, safeStorage)
     private val connectivityHelper = ConnectivityHelper(application)
 
     val isOnline: StateFlow<Boolean> = connectivityHelper.isOnline
@@ -71,7 +72,7 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
     private val debouncedSearchQuery = _searchQuery
-        .debounce(180L)
+        .debounce(150L)
         .distinctUntilChanged()
 
     private val _selectedGenre = MutableStateFlow("All")
@@ -276,6 +277,15 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
     private val _isChangelogOpen = MutableStateFlow(false)
     val isChangelogOpen: StateFlow<Boolean> = _isChangelogOpen.asStateFlow()
 
+    private val _isDiagnosticsOpen = MutableStateFlow(false)
+    val isDiagnosticsOpen: StateFlow<Boolean> = _isDiagnosticsOpen.asStateFlow()
+
+    private val _isSelfTestOpen = MutableStateFlow(false)
+    val isSelfTestOpen: StateFlow<Boolean> = _isSelfTestOpen.asStateFlow()
+
+    val diagnosticEvents: StateFlow<List<com.example.core.DiagnosticEvent>> =
+        com.example.core.DiagnosticsStore.events
+
     private val _requestedGames = MutableStateFlow(repository.getRequestedGames())
     val requestedGames: StateFlow<List<String>> = _requestedGames.asStateFlow()
 
@@ -288,6 +298,7 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
     private var activeDiagnosisJob: Job? = null
 
     private fun dismissAllOverlays() {
+        cancelActiveDiagnosis()
         _isPcDialogOpen.value = false
         _isDiagnosisSheetOpen.value = false
         _isSettingsDialogOpen.value = false
@@ -301,12 +312,129 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
         _isMyDataOpen.value = false
         _isPrivacyOpen.value = false
         _isTermsOpen.value = false
+        _isDiagnosticsOpen.value = false
         _revealedRank.value = null
     }
 
     init {
+        com.example.core.DiagnosticsStore.initialize(application)
         loadGames()
         checkFirstLaunch()
+    }
+
+    /**
+     * Single shared typed store action dispatcher used by isolated feature modules.
+     */
+    fun dispatch(action: com.example.store.AppAction) {
+        when (action) {
+            com.example.store.AppAction.DismissRankReveal -> dismissRankReveal()
+            com.example.store.AppAction.CopyLoadout -> onCopyLoadoutTriggered()
+            is com.example.store.AppAction.VoteFeedback -> voteFeedback(action.worked)
+            com.example.store.AppAction.OpenHowWeTest -> showHowWeTest(true)
+            com.example.store.AppAction.OpenReportPreset -> showReportPresetDialog(true)
+            is com.example.store.AppAction.SelectTunePosition -> setTunePosition(action.position)
+            is com.example.store.AppAction.SetShareCardOpen -> showShareDialog(action.open)
+            is com.example.store.AppAction.CompleteShareCard -> {
+                onShareCardCompleted()
+                action.toastMessage?.let { showCopiedToast(it) }
+            }
+            is com.example.store.AppAction.LogWin -> logWin(action.gameTitle, action.fpsBefore, action.fpsAfter)
+            com.example.store.AppAction.DismissPostCopyWinPrompt -> dismissPostCopyWinPrompt()
+            is com.example.store.AppAction.SetLagDetectiveOpen -> showDiagnosisSheet(action.open)
+            is com.example.store.AppAction.ToggleSymptom -> toggleSymptom(action.symptom)
+            is com.example.store.AppAction.RunDiagnosis -> runDiagnosis(action.followUps)
+            is com.example.store.AppAction.RunOfflineDiagnosis -> runOfflineDiagnosisFallback(action.followUps)
+            com.example.store.AppAction.CancelActiveDiagnosis -> cancelActiveDiagnosis()
+            is com.example.store.AppAction.SetProfileBadgesOpen -> showProfileSheet(action.open)
+            is com.example.store.AppAction.SelectLanguage -> setAppLanguage(action.language)
+            is com.example.store.AppAction.SetDiagnosticsOpen -> showDiagnostics(action.open)
+            com.example.store.AppAction.ClearDiagnostics -> clearDiagnostics()
+            is com.example.store.AppAction.SetSelfTestOpen -> showSelfTest(action.open)
+        }
+    }
+
+    fun buildAppStoreSnapshot(): com.example.store.AppStoreState {
+        return com.example.store.AppStoreState(
+            isOnline = isOnline.value,
+            themeMode = themeMode.value,
+            rigRank = com.example.store.RigRankSlice(
+                pcConfig = pcConfig.value,
+                revealedRank = revealedRank.value
+            ),
+            loadout = com.example.store.LoadoutSlice(
+                gameName = selectedGame.value?.name.orEmpty(),
+                presetResult = currentPresetResult.value,
+                targetFps = pcConfig.value.targetFps,
+                communityFeedback = communityFeedback.value
+            ),
+            tuneDial = com.example.store.TuneDialSlice(
+                position = tunePosition.value
+            ),
+            shareCard = com.example.store.ShareCardSlice(
+                isOpen = isShareDialogOpen.value,
+                game = selectedGame.value,
+                pcConfig = pcConfig.value,
+                presetResult = currentPresetResult.value
+            ),
+            myWins = com.example.store.MyWinsSlice(
+                showPostCopyPrompt = showPostCopyWinPrompt.value,
+                summary = winsSummary.value
+            ),
+            lagDetective = com.example.store.LagDetectiveSlice(
+                isOpen = isDiagnosisSheetOpen.value,
+                game = selectedGame.value,
+                pcConfig = pcConfig.value,
+                diagnosisState = diagnosisState.value,
+                selectedSymptoms = selectedSymptoms.value,
+                aiQuotaStatus = aiQuotaStatus.value
+            ),
+            badges = com.example.store.BadgesSlice(
+                isProfileSheetOpen = isProfileSheetOpen.value,
+                pcConfig = pcConfig.value,
+                unlockedBadges = unlockedBadges.value,
+                winsSummary = winsSummary.value
+            ),
+            language = com.example.store.LanguageSlice(
+                currentLanguage = appLanguage.value
+            ),
+            diagnostics = com.example.store.DiagnosticsSlice(
+                isDiagnosticsOpen = isDiagnosticsOpen.value,
+                isSelfTestOpen = isSelfTestOpen.value,
+                events = diagnosticEvents.value
+            )
+        )
+    }
+
+    fun cancelActiveDiagnosis() {
+        activeDiagnosisJob?.cancel()
+        activeDiagnosisJob = null
+        LagDiagnosticEngine.abortInFlight()
+        if (_diagnosisState.value is DiagnosisUiState.Loading) {
+            _diagnosisState.value = DiagnosisUiState.Idle
+        }
+    }
+
+    fun showDiagnostics(show: Boolean) {
+        if (show) {
+            _isSettingsDialogOpen.value = false
+        }
+        _isDiagnosticsOpen.value = show
+    }
+
+    fun clearDiagnostics() {
+        com.example.core.DiagnosticsStore.clear()
+        showCopiedToast(com.example.util.Localization.t("toast_diagnostics_cleared", appLanguage.value))
+    }
+
+    fun buildDiagnosticsExportString(): String {
+        return com.example.core.DiagnosticsStore.buildCopyableReport()
+    }
+
+    fun showSelfTest(show: Boolean) {
+        if (show) {
+            dismissAllOverlays()
+        }
+        _isSelfTestOpen.value = show
     }
 
     private fun checkFirstLaunch() {
@@ -357,10 +485,16 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onSearchQueryChanged(newQuery: String) {
-        _searchQuery.value = com.example.util.SecuritySanitizer.sanitizeSingleLineInput(
+        val cleaned = com.example.util.SecuritySanitizer.sanitizeSingleLineInput(
             newQuery,
             com.example.util.SecuritySanitizer.MAX_SEARCH_LENGTH
         )
+        if (cleaned.trim().equals("#selftest", ignoreCase = true)) {
+            _searchQuery.value = ""
+            showSelfTest(true)
+            return
+        }
+        _searchQuery.value = cleaned
     }
 
     fun onGenreSelected(genre: String) {
@@ -372,6 +506,7 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
+        cancelActiveDiagnosis()
         connectivityHelper.dispose()
         super.onCleared()
     }
@@ -483,9 +618,16 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
+        // Serve cached diagnosis instantly without consuming daily AI credits
+        LagDiagnosticEngine.getCachedDiagnosis(game, pc, symptoms, followUps, chosenLanguage)?.let { cached ->
+            _diagnosisState.value = DiagnosisUiState.Success(cached)
+            badgeRepository.unlockBadge(Badge.LAG_DETECTIVE)
+            return
+        }
+
         _diagnosisState.value = DiagnosisUiState.Loading
         activeDiagnosisJob?.cancel()
-        activeDiagnosisJob = viewModelScope.launch {
+        activeDiagnosisJob = viewModelScope.launch(com.example.core.DiagnosticsStore.coroutineExceptionHandler) {
             val consumed = repository.consumeDailyAiCredit()
             if (!consumed) {
                 _diagnosisState.value = DiagnosisUiState.Error(
@@ -542,7 +684,11 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun showDiagnosisSheet(show: Boolean) {
-        if (show) dismissAllOverlays()
+        if (show) {
+            dismissAllOverlays()
+        } else {
+            cancelActiveDiagnosis()
+        }
         _isDiagnosisSheetOpen.value = show
     }
 
@@ -693,7 +839,9 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
         sb.append("System: ${pc.gpuModel} (${pc.vramGb}GB VRAM), ${pc.cpuTier.label}, ${pc.ramGb}GB RAM\n")
         sb.append("Target: ${pc.resolution} @ ${pc.targetFps} FPS (${pc.presetMode.label})\n")
         sb.append("Base Preset: ${preset.basePresetTierName} (${preset.estimatedTotalFpsBoost})\n")
-        sb.append("Upscaler: ${preset.upscalerRecommendation}\n")
+        if (preset.hasInGameUpscaler) {
+            sb.append("Upscaler: ${preset.upscalerRecommendation}\n")
+        }
         preset.frameGenRecommendation?.let { sb.append("$it\n") }
         preset.antiCheatNote?.let { sb.append("Note: $it\n") }
         sb.append("\nGRAPHICS SETTINGS & HARDWARE PRIORITIES:\n")

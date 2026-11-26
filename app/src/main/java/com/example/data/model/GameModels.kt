@@ -30,7 +30,9 @@ data class Game(
     val trending: Boolean = false,
     val storeVerified: Boolean = false,
     val stores: GameStores = GameStores(),
-    val patchAlert: PatchAlert? = null
+    val patchAlert: PatchAlert? = null,
+    val supportedUpscalers: List<String>? = null,
+    val supportsFrameGen: Boolean = false
 )
 
 data class GameSettingDef(
@@ -101,7 +103,8 @@ data class RecommendedPresetResult(
     val source: String = "https://unlag.app/methodology#estimated",
     val testedOn: String = "",
     val gameVersion: String = "",
-    val lastVerified: String = ""
+    val lastVerified: String = "",
+    val hasInGameUpscaler: Boolean = true
 )
 
 data class LagDiagnosisResult(

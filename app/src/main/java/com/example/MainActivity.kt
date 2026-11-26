@@ -46,7 +46,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import com.example.engine.RigRank
 import com.example.ui.FpsFixerViewModel
 import com.example.ui.GameDetailScreen
 import com.example.ui.HomeScreen
@@ -54,15 +53,11 @@ import com.example.ui.components.ChangelogSheet
 import com.example.ui.components.DataCheckScreen
 import com.example.ui.components.FeedbackDialog
 import com.example.ui.components.HowWeTestSheet
-import com.example.ui.components.LagDiagnosisSheet
 import com.example.ui.components.MyDataScreen
 import com.example.ui.components.MyPcDialog
 import com.example.ui.components.PrivacyScreen
-import com.example.ui.components.ProfileBadgesSheet
 import com.example.ui.components.ReportWrongPresetDialog
-import com.example.ui.components.RigRankRevealDialog
 import com.example.ui.components.SettingsMenuDialog
-import com.example.ui.components.ShareCardDialog
 import com.example.ui.components.TermsScreen
 import com.example.ui.theme.FpsFixerTheme
 import com.example.util.Localization
@@ -77,8 +72,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // STEP 0: Install zero-PII global uncaught exception handler
+        com.example.core.DiagnosticsStore.installGlobalHandler(applicationContext)
+
         // STEP 1: Configure App Check with launch intent before any UI or Firebase operations
         configureAppCheck(this, intent)
+
+        // STEP 1.5: Handle hidden #selftest deep link (unlag://selftest or URI with #selftest)
+        handleIncomingDeepLink(intent)
 
         // STEP 2: Edge-to-Edge display
         enableEdgeToEdge()
@@ -104,6 +105,26 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingDeepLink(intent)
+    }
+
+    private fun handleIncomingDeepLink(intent: android.content.Intent?) {
+        try {
+            val uri = intent?.data ?: return
+            val isSelfTestUri = (uri.scheme.equals("unlag", ignoreCase = true) && uri.host.equals("selftest", ignoreCase = true)) ||
+                uri.fragment.equals("selftest", ignoreCase = true) ||
+                uri.toString().contains("#selftest", ignoreCase = true)
+            if (isSelfTestUri) {
+                viewModel.showSelfTest(true)
+            }
+        } catch (_: Throwable) {
+            // Never allow malformed launch intents to block app startup
         }
     }
 }
@@ -138,6 +159,9 @@ fun FpsFixerApp(
     val isPrivacyOpen by viewModel.isPrivacyOpen.collectAsState()
     val isTermsOpen by viewModel.isTermsOpen.collectAsState()
     val isChangelogOpen by viewModel.isChangelogOpen.collectAsState()
+    val isDiagnosticsOpen by viewModel.isDiagnosticsOpen.collectAsState()
+    val isSelfTestOpen by viewModel.isSelfTestOpen.collectAsState()
+    val diagnosticEvents by viewModel.diagnosticEvents.collectAsState()
     val requestedGames by viewModel.requestedGames.collectAsState()
     val analyticsSummary by viewModel.analyticsSummary.collectAsState()
     val aiQuotaStatus by viewModel.aiQuotaStatus.collectAsState()
@@ -185,6 +209,7 @@ fun FpsFixerApp(
 
     val currentGame = selectedGame
     val stage = when {
+        isSelfTestOpen -> "SELF_TEST"
         !hasFinishedLaunchIntro -> "OPENING"
         isMyDataOpen -> "MY_DATA"
         isPrivacyOpen -> "PRIVACY"
@@ -204,6 +229,20 @@ fun FpsFixerApp(
             label = "root_stage_crossfade"
         ) { activeStage ->
             when (activeStage) {
+                "SELF_TEST" -> {
+                    com.example.ui.components.SelfTestScreen(
+                        diagnosticsCount = diagnosticEvents.size,
+                        appLanguage = appLanguage,
+                        onCopyReport = { reportText ->
+                            onCopyToClipboard(reportText)
+                            viewModel.showCopiedToast(
+                                Localization.t("toast_selftest_copied", appLanguage)
+                            )
+                        },
+                        onOpenDiagnostics = { viewModel.showDiagnostics(true) },
+                        onBack = { viewModel.showSelfTest(false) }
+                    )
+                }
                 "OPENING" -> {
                     com.example.ui.components.LaunchPulseIntro(
                         appLanguage = appLanguage,
@@ -360,21 +399,19 @@ fun FpsFixerApp(
             )
         }
 
-        // Modal Lag Detective Bottom Sheet (Priority 1 Item 6)
-        if (isDiagnosisSheetOpen && currentGame != null) {
-            LagDiagnosisSheet(
+        // Lazy-loaded Isolated Lag Detective Feature Module (aborts on close + FeatureErrorBoundary)
+        com.example.feature.lagdetective.LagDetectiveFeatureOverlay(
+            slice = com.example.store.LagDetectiveSlice(
+                isOpen = isDiagnosisSheetOpen,
                 game = currentGame,
-                pc = pcConfig,
-                appLanguage = appLanguage,
+                pcConfig = pcConfig,
                 diagnosisState = diagnosisState,
                 selectedSymptoms = selectedSymptoms,
-                onToggleSymptom = viewModel::toggleSymptom,
-                onRunDiagnosis = viewModel::runDiagnosis,
-                onRunOfflineFallback = viewModel::runOfflineDiagnosisFallback,
-                aiQuotaStatus = aiQuotaStatus,
-                onDismiss = { viewModel.showDiagnosisSheet(false) }
-            )
-        }
+                aiQuotaStatus = aiQuotaStatus
+            ),
+            appLanguage = appLanguage,
+            onAction = viewModel::dispatch
+        )
 
         // Settings Menu Dialog
         if (isSettingsDialogOpen) {
@@ -416,6 +453,8 @@ fun FpsFixerApp(
                 onOpenPrivacy = { viewModel.showPrivacy(true) },
                 onOpenTerms = { viewModel.showTerms(true) },
                 onOpenChangelog = { viewModel.showChangelog(true) },
+                diagnosticsCount = diagnosticEvents.size,
+                onOpenDiagnostics = { viewModel.showDiagnostics(true) },
                 onViewDisclaimer = {
                     viewModel.showDisclaimerBanner()
                     viewModel.showSettingsDialog(false)
@@ -423,6 +462,22 @@ fun FpsFixerApp(
                         com.example.util.Localization.t("toast_disclaimer_shown", appLanguage)
                     )
                 }
+            )
+        }
+
+        // Local Zero-PII Diagnostics Sheet (reachable from Settings and #selftest)
+        if (isDiagnosticsOpen) {
+            com.example.ui.components.DiagnosticsSheet(
+                events = diagnosticEvents,
+                appLanguage = appLanguage,
+                onCopyDiagnostics = {
+                    onCopyToClipboard(viewModel.buildDiagnosticsExportString())
+                    viewModel.showCopiedToast(
+                        Localization.t("toast_diagnostics_copied", appLanguage)
+                    )
+                },
+                onClearDiagnostics = { viewModel.clearDiagnostics() },
+                onDismiss = { viewModel.showDiagnostics(false) }
             )
         }
 
@@ -439,44 +494,39 @@ fun FpsFixerApp(
             )
         }
 
-        // Priority 1 Item 1: RIG RANK REVEAL DIALOG (<1.2s reveal after Save Profile)
-        revealedRank?.let { rank ->
-            RigRankRevealDialog(
-                rank = rank,
-                pc = pcConfig,
-                appLanguage = appLanguage,
-                onDismiss = viewModel::dismissRankReveal
-            )
-        }
+        // Isolated Rig Rank Reveal Module
+        com.example.feature.rigrank.RigRankFeatureOverlay(
+            slice = com.example.store.RigRankSlice(
+                pcConfig = pcConfig,
+                revealedRank = revealedRank
+            ),
+            appLanguage = appLanguage,
+            onAction = viewModel::dispatch
+        )
 
-        // Priority 1 Item 7: PROFILE & BADGES MODAL SHEET
-        if (isProfileSheetOpen) {
-            ProfileBadgesSheet(
-                pc = pcConfig,
-                appLanguage = appLanguage,
+        // Lazy-loaded Isolated Profile & Badges Module
+        com.example.feature.badges.BadgesFeatureOverlay(
+            slice = com.example.store.BadgesSlice(
+                isProfileSheetOpen = isProfileSheetOpen,
+                pcConfig = pcConfig,
                 unlockedBadges = unlockedBadges,
-                winsSummary = winsSummary,
-                onDismiss = { viewModel.showProfileSheet(false) }
-            )
-        }
+                winsSummary = winsSummary
+            ),
+            appLanguage = appLanguage,
+            onAction = viewModel::dispatch
+        )
 
-        // Priority 1 Item 4: SHARE LOADOUT CARD DIALOG
-        val activePreset = currentPreset
-        if (isShareDialogOpen && currentGame != null && activePreset != null) {
-            val currentRank = RigRank.calculateRank(pcConfig)
-            ShareCardDialog(
+        // Lazy-loaded Isolated Share Card Module
+        com.example.feature.sharecard.ShareCardFeatureOverlay(
+            slice = com.example.store.ShareCardSlice(
+                isOpen = isShareDialogOpen,
                 game = currentGame,
-                pc = pcConfig,
-                preset = activePreset,
-                rank = currentRank,
-                appLanguage = appLanguage,
-                onShareOrSaveCompleted = { message ->
-                    viewModel.onShareCardCompleted()
-                    message?.let { viewModel.showCopiedToast(it) }
-                },
-                onDismiss = { viewModel.showShareDialog(false) }
-            )
-        }
+                pcConfig = pcConfig,
+                presetResult = currentPreset
+            ),
+            appLanguage = appLanguage,
+            onAction = viewModel::dispatch
+        )
 
         // Stage 2 Item 4: "How we test" info sheet
         if (isHowWeTestOpen) {

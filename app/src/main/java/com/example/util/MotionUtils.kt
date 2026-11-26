@@ -72,11 +72,36 @@ fun Modifier.accessibleFocusRing(
 }
 
 /**
- * Opacity-only skeleton pulse respecting reduced motion.
+ * Observes Lifecycle RESUMED state with automatic cleanup on dispose so ambient/infinite
+ * animations never burn CPU/GPU frames while backgrounded or off-screen.
+ */
+@Composable
+fun rememberIsLifecycleResumed(): Boolean {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        )
+    }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, _ ->
+            isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+    return isResumed
+}
+
+/**
+ * Opacity-only skeleton pulse respecting reduced motion and active lifecycle visibility.
  */
 @Composable
 fun rememberSkeletonAlpha(isReducedMotion: Boolean = rememberIsReducedMotion()): Float {
-    if (isReducedMotion) {
+    val isResumed = rememberIsLifecycleResumed()
+    if (isReducedMotion || !isResumed) {
         val staticAlpha = remember { mutableFloatStateOf(0.55f) }
         return staticAlpha.floatValue
     }

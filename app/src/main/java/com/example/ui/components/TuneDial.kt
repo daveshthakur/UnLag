@@ -82,11 +82,16 @@ fun TuneDial(
         else -> colors.accentViolet
     }
 
+    val hapticThrottle = remember { com.example.feature.tunedial.TuneDialThrottle(minIntervalMs = 60L) }
+    val detentThrottle = remember { com.example.feature.tunedial.TuneDialThrottle(minIntervalMs = 55L) }
+
     fun selectDetent(target: TunePosition) {
-        if (target != selectedPosition) {
-            try {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            } catch (_: Exception) {
+        if (target != selectedPosition && detentThrottle.shouldAllow()) {
+            if (hapticThrottle.shouldAllow()) {
+                try {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                } catch (_: Exception) {
+                }
             }
             onPositionSelected(target)
         }
