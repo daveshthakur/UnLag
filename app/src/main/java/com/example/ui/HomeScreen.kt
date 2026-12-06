@@ -72,6 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,7 +80,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -98,6 +99,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.R
 import com.example.data.model.Game
 import com.example.data.model.UserPcConfig
@@ -155,7 +157,14 @@ fun HomeScreen(
     val isReducedMotion = rememberIsReducedMotion()
     val isLifecycleResumed = com.example.util.rememberIsLifecycleResumed()
 
-    val logoPulseScaleState: androidx.compose.runtime.State<Float> = if (isReducedMotion || !isLifecycleResumed) {
+    val isGridScrolling by remember(gridState) {
+        derivedStateOf { gridState.isScrollInProgress }
+    }
+    val isHeroVisible by remember(gridState) {
+        derivedStateOf { gridState.firstVisibleItemIndex == 0 }
+    }
+
+    val logoPulseScaleState: androidx.compose.runtime.State<Float> = if (isReducedMotion || !isLifecycleResumed || isGridScrolling) {
         remember { androidx.compose.runtime.mutableFloatStateOf(1.0f) }
     } else {
         val infiniteTransition = rememberInfiniteTransition(label = "brand_logo_ambient")
@@ -170,35 +179,40 @@ fun HomeScreen(
         )
     }
 
-    val genreOptions = listOf(
-        Localization.t("filter_all", lang) to "All",
-        Localization.t("filter_patch_alerts", lang) to "Patch Alerts",
-        Localization.t("filter_shooter", lang) to "Shooter",
-        Localization.t("filter_open_world", lang) to "Open World",
-        Localization.t("filter_rpg", lang) to "RPG",
-        Localization.t("filter_action", lang) to "Action",
-        Localization.t("filter_racing", lang) to "Racing"
-    )
-    val sortOptions = listOf(
-        "Trending" to Localization.t("sort_trending", lang),
-        "A-Z" to Localization.t("sort_az", lang),
-        "Most Demanding" to Localization.t("sort_demanding", lang)
-    )
+    val genreOptions = remember(lang) {
+        listOf(
+            Localization.t("filter_all", lang) to "All",
+            Localization.t("filter_patch_alerts", lang) to "Patch Alerts",
+            Localization.t("filter_shooter", lang) to "Shooter",
+            Localization.t("filter_open_world", lang) to "Open World",
+            Localization.t("filter_rpg", lang) to "RPG",
+            Localization.t("filter_action", lang) to "Action",
+            Localization.t("filter_racing", lang) to "Racing"
+        )
+    }
+    val sortOptions = remember(lang) {
+        listOf(
+            "Trending" to Localization.t("sort_trending", lang),
+            "A-Z" to Localization.t("sort_az", lang),
+            "Most Demanding" to Localization.t("sort_demanding", lang)
+        )
+    }
     val activeSortLabel = sortOptions.firstOrNull { it.first == sortOption }?.second ?: sortOption
 
     Scaffold(
         modifier = modifier
             .fillMaxSize()
-            .drawBehind {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(colors.accentLime.copy(alpha = 0.06f), Color.Transparent),
-                        center = Offset(size.width * 0.15f, size.height * 0.06f),
-                        radius = size.width * 0.65f
-                    ),
-                    radius = size.width * 0.65f,
-                    center = Offset(size.width * 0.15f, size.height * 0.06f)
+            .drawWithCache {
+                val center = Offset(size.width * 0.15f, size.height * 0.06f)
+                val radius = size.width * 0.65f
+                val radial = Brush.radialGradient(
+                    colors = listOf(colors.accentLime.copy(alpha = 0.06f), Color.Transparent),
+                    center = center,
+                    radius = radius
                 )
+                onDrawBehind {
+                    drawCircle(brush = radial, radius = radius, center = center)
+                }
             },
         contentWindowInsets = WindowInsets.safeDrawing,
         containerColor = colors.bg,
@@ -519,6 +533,7 @@ fun HomeScreen(
                                     onToggleMode = safeAction(onTogglePresetMode),
                                     onCycleTargetFps = safeAction(onCycleTargetFps),
                                     appLanguage = lang,
+                                    isAmbientActive = isLifecycleResumed && !isGridScrolling && isHeroVisible,
                                     modifier = Modifier.padding(bottom = 2.dp)
                                 )
                             }
@@ -1233,6 +1248,30 @@ private fun SpotlightFeatureCard(
     }
     val tagColor = if (game.patchAlert != null) colors.accentLime else colors.accentCyan
 
+    val spotlightScrim = remember(colors.bg) {
+        Brush.verticalGradient(
+            listOf(
+                colors.bg.copy(alpha = 0.15f),
+                colors.bg.copy(alpha = 0.92f)
+            )
+        )
+    }
+    val spotlightFallbackBrush = remember(colors.surfaceElevated, colors.surface) {
+        Brush.radialGradient(listOf(colors.surfaceElevated, colors.surface))
+    }
+    val spotlightImageRequest = remember(game.imageUrl, isReducedMotion) {
+        if (game.imageUrl.isNotBlank()) {
+            ImageRequest.Builder(context)
+                .data(game.imageUrl)
+                .size(600, 280)
+                .precision(Precision.INEXACT)
+                .crossfade(if (isReducedMotion) 0 else 120)
+                .build()
+        } else {
+            null
+        }
+    }
+
     Box(
         modifier = Modifier
             .width(cardWidth)
@@ -1243,12 +1282,9 @@ private fun SpotlightFeatureCard(
             .accessibleFocusRing(colors.focusRing, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
     ) {
-        if (!imageFailed && game.imageUrl.isNotBlank()) {
+        if (!imageFailed && spotlightImageRequest != null) {
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(game.imageUrl)
-                    .crossfade(!isReducedMotion)
-                    .build(),
+                model = spotlightImageRequest,
                 imageLoader = imageLoader,
                 contentDescription = "${game.name} spotlight",
                 contentScale = ContentScale.Crop,
@@ -1257,15 +1293,11 @@ private fun SpotlightFeatureCard(
             )
         }
 
-        if (imageFailed || game.imageUrl.isBlank()) {
+        if (imageFailed || spotlightImageRequest == null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            listOf(colors.surfaceElevated, colors.surface)
-                        )
-                    ),
+                    .background(spotlightFallbackBrush),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -1280,14 +1312,7 @@ private fun SpotlightFeatureCard(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            colors.bg.copy(alpha = 0.15f),
-                            colors.bg.copy(alpha = 0.92f)
-                        )
-                    )
-                )
+                .background(spotlightScrim)
         )
 
         // Top-left Spotlight pill

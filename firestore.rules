@@ -1,0 +1,125 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null && request.auth.uid.size() > 0;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'gpuSeries',
+          'gpuModel',
+          'vramGb',
+          'cpuTier',
+          'ramGb',
+          'resolution',
+          'targetFps',
+          'presetMode',
+          'themeMode',
+          'appLanguage',
+          'calibrationCompleted',
+          'disclaimerDismissed',
+          'shortcutPromptDismissed',
+          'unlockedBadgeIds',
+          'loadoutsCopiedCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'uid',
+          'displayName',
+          'email',
+          'gpuSeries',
+          'gpuModel',
+          'vramGb',
+          'cpuTier',
+          'ramGb',
+          'resolution',
+          'targetFps',
+          'presetMode',
+          'themeMode',
+          'appLanguage',
+          'calibrationCompleted',
+          'disclaimerDismissed',
+          'shortcutPromptDismissed',
+          'unlockedBadgeIds',
+          'loadoutsCopiedCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && data.displayName is string && data.displayName.size() <= 80
+        && data.email is string && data.email.size() <= 160
+        && data.gpuSeries is string && data.gpuSeries.size() >= 1 && data.gpuSeries.size() <= 40
+        && data.gpuModel is string && data.gpuModel.size() >= 1 && data.gpuModel.size() <= 64
+        && data.vramGb is int && data.vramGb >= 2 && data.vramGb <= 64
+        && data.cpuTier is string && data.cpuTier in ['BUDGET', 'MID', 'HIGH']
+        && data.ramGb is int && data.ramGb >= 4 && data.ramGb <= 256
+        && data.resolution is string && data.resolution in ['1080p', '1440p', '4K']
+        && data.targetFps is int && data.targetFps >= 30 && data.targetFps <= 360
+        && data.presetMode is string && data.presetMode in ['BALANCED', 'MAX_FPS']
+        && data.themeMode is string && data.themeMode in ['SYSTEM', 'DARK', 'LIGHT']
+        && data.appLanguage is string && data.appLanguage in ['ENGLISH', 'HINGLISH']
+        && data.calibrationCompleted is bool
+        && data.disclaimerDismissed is bool
+        && data.shortcutPromptDismissed is bool
+        && data.unlockedBadgeIds is list && data.unlockedBadgeIds.size() <= 20
+        && data.loadoutsCopiedCount is int && data.loadoutsCopiedCount >= 0 && data.loadoutsCopiedCount <= 100000
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWinRecord(data, userId) {
+      return data.keys().hasOnly([
+          'userId',
+          'gameTitle',
+          'fpsBefore',
+          'fpsAfter',
+          'createdAt'
+        ])
+        && data.keys().hasAll([
+          'userId',
+          'gameTitle',
+          'createdAt'
+        ])
+        && data.userId is string && data.userId == userId && data.userId.size() <= 128
+        && data.gameTitle is string && data.gameTitle.size() >= 1 && data.gameTitle.size() <= 80
+        && (!('fpsBefore' in data) || (data.fpsBefore is int && data.fpsBefore >= 1 && data.fpsBefore <= 999))
+        && (!('fpsAfter' in data) || (data.fpsAfter is int && data.fpsAfter >= 1 && data.fpsAfter <= 999))
+        && data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidUserProfile(request.resource.data, userId);
+      allow update: if isOwner(userId)
+        && isValidUserProfile(request.resource.data, userId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isOwner(userId);
+
+      match /wins/{winId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidWinRecord(request.resource.data, userId);
+        allow update: if isOwner(userId)
+          && isValidWinRecord(request.resource.data, userId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

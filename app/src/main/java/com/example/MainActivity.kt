@@ -3,11 +3,11 @@ package com.example
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -32,10 +32,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,29 +49,43 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.auth.GoogleAuthManager
+import com.example.auth.SignInOutcome
+import com.example.cloud.CloudAccountRepository
 import com.example.ui.FpsFixerViewModel
 import com.example.ui.GameDetailScreen
 import com.example.ui.HomeScreen
+import com.example.ui.components.AuthScreen
 import com.example.ui.components.ChangelogSheet
 import com.example.ui.components.DataCheckScreen
 import com.example.ui.components.FeedbackDialog
 import com.example.ui.components.HowWeTestSheet
 import com.example.ui.components.MyDataScreen
 import com.example.ui.components.MyPcDialog
+import com.example.ui.components.PilotClearanceHud
 import com.example.ui.components.PrivacyScreen
 import com.example.ui.components.ReportWrongPresetDialog
 import com.example.ui.components.SettingsMenuDialog
 import com.example.ui.components.TermsScreen
+import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.FpsFixerTheme
+import com.example.util.AppLanguage
 import com.example.util.Localization
 import com.example.util.PinShortcutHelper
 import com.example.util.configureAppCheck
 import com.example.util.rememberIsReducedMotion
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
-    private val viewModel: FpsFixerViewModel by viewModels()
+    private val deepLinkSelfTestState = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,44 +102,246 @@ class MainActivity : ComponentActivity() {
         // STEP 2: Edge-to-Edge display
         enableEdgeToEdge()
 
-        // STEP 3: Render Compose UI
+        // STEP 3: Render Compose UI with Opening Intro -> Cockpit Ignition Google Auth Gate -> 1s Pilot Clearance -> key(uid) Cockpit
         setContent {
-            val themeMode by viewModel.themeMode.collectAsState()
-            FpsFixerTheme(themeMode = themeMode) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = com.example.ui.theme.LocalAppColors.current.bg
-                ) {
-                    FpsFixerApp(
-                        viewModel = viewModel,
-                        onCopyToClipboard = { text ->
-                            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val clip = ClipData.newPlainText("UnLag Settings", text)
-                            clipboard.setPrimaryClip(clip)
-                            viewModel.showCopiedToast(
-                                com.example.util.Localization.t("toast_copied", viewModel.appLanguage.value)
+            val storage = remember { com.example.core.SafeStorage.getInstance(applicationContext) }
+            val initialThemeMode = remember {
+                try {
+                    AppThemeMode.valueOf(storage.getString("prefs", "theme_mode", "DARK"))
+                } catch (_: Exception) {
+                    AppThemeMode.DARK
+                }
+            }
+            val initialLanguage = remember {
+                when (storage.getString("prefs", "ui_language", "ENGLISH")) {
+                    "HINGLISH" -> AppLanguage.HINGLISH
+                    else -> AppLanguage.ENGLISH
+                }
+            }
+
+            var currentUser by remember { mutableStateOf<FirebaseUser?>(GoogleAuthManager.currentUserOrNull()) }
+            var hasFinishedLaunchIntro by rememberSaveable { mutableStateOf(false) }
+            var hasAttemptedAutoSignIn by rememberSaveable { mutableStateOf(false) }
+            var isSigningIn by remember { mutableStateOf(false) }
+            var authErrorMessage by remember { mutableStateOf<String?>(null) }
+            var showPilotClearance by rememberSaveable { mutableStateOf(false) }
+            var preAuthDiagnosticsOpen by remember { mutableStateOf(false) }
+
+            val rootScope = rememberCoroutineScope()
+            val isReducedMotion = rememberIsReducedMotion()
+            val isDeepLinkSelfTestOpen by deepLinkSelfTestState
+            val rootDiagnosticEvents by com.example.core.DiagnosticsStore.events.collectAsState()
+
+            // Observe Firebase Auth session changes safely
+            DisposableEffect(Unit) {
+                val firebaseAuth = try {
+                    Firebase.auth
+                } catch (_: Throwable) {
+                    null
+                }
+                val listener = FirebaseAuth.AuthStateListener { auth ->
+                    val nextUser = auth.currentUser
+                    val previousUid = currentUser?.uid
+                    currentUser = nextUser
+                    if (nextUser != null && previousUid != nextUser.uid && hasFinishedLaunchIntro) {
+                        showPilotClearance = true
+                    }
+                    if (nextUser == null) {
+                        showPilotClearance = false
+                    }
+                }
+                firebaseAuth?.addAuthStateListener(listener)
+                onDispose {
+                    firebaseAuth?.removeAuthStateListener(listener)
+                }
+            }
+
+            // One-shot silent Google auto sign-in right after the opening intro finishes
+            LaunchedEffect(hasFinishedLaunchIntro, currentUser) {
+                if (hasFinishedLaunchIntro && currentUser == null && !hasAttemptedAutoSignIn) {
+                    hasAttemptedAutoSignIn = true
+                    val autoUser = GoogleAuthManager.attemptAutoSignIn(this@MainActivity)
+                    if (autoUser != null) {
+                        currentUser = autoUser
+                        showPilotClearance = true
+                    }
+                }
+            }
+
+            val copyRawToClipboard: (String) -> Unit = remember {
+                { text ->
+                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val clip = ClipData.newPlainText("UnLag Settings", text)
+                    clipboard.setPrimaryClip(clip)
+                }
+            }
+
+            val triggerGoogleSignIn: () -> Unit = {
+                if (!isSigningIn) {
+                    isSigningIn = true
+                    authErrorMessage = null
+                    rootScope.launch {
+                        when (val outcome = GoogleAuthManager.signInWithGoogle(this@MainActivity)) {
+                            is SignInOutcome.Success -> {
+                                currentUser = outcome.user
+                                showPilotClearance = true
+                                isSigningIn = false
+                            }
+                            SignInOutcome.Cancelled -> {
+                                isSigningIn = false
+                            }
+                            is SignInOutcome.Failure -> {
+                                authErrorMessage = outcome.message
+                                isSigningIn = false
+                            }
+                        }
+                    }
+                }
+            }
+
+            val activeUser = currentUser
+
+            if (isDeepLinkSelfTestOpen) {
+                FpsFixerTheme(themeMode = initialThemeMode) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = com.example.ui.theme.LocalAppColors.current.bg
+                    ) {
+                        com.example.ui.components.SelfTestScreen(
+                            diagnosticsCount = rootDiagnosticEvents.size,
+                            appLanguage = initialLanguage,
+                            onCopyReport = copyRawToClipboard,
+                            onOpenDiagnostics = { preAuthDiagnosticsOpen = true },
+                            onBack = { deepLinkSelfTestState.value = false }
+                        )
+                        if (preAuthDiagnosticsOpen) {
+                            com.example.ui.components.DiagnosticsSheet(
+                                events = rootDiagnosticEvents,
+                                appLanguage = initialLanguage,
+                                onCopyDiagnostics = {
+                                    copyRawToClipboard(com.example.core.DiagnosticsStore.buildCopyableReport())
+                                },
+                                onClearDiagnostics = { com.example.core.DiagnosticsStore.clear() },
+                                onDismiss = { preAuthDiagnosticsOpen = false }
                             )
                         }
+                    }
+                }
+            } else if (!hasFinishedLaunchIntro) {
+                FpsFixerTheme(themeMode = initialThemeMode) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = com.example.ui.theme.LocalAppColors.current.bg
+                    ) {
+                        com.example.ui.components.LaunchPulseIntro(
+                            appLanguage = initialLanguage,
+                            onFinished = { hasFinishedLaunchIntro = true }
+                        )
+                    }
+                }
+            } else if (activeUser == null) {
+                FpsFixerTheme(themeMode = initialThemeMode) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = com.example.ui.theme.LocalAppColors.current.bg
+                    ) {
+                        AuthScreen(
+                            isLoading = isSigningIn,
+                            errorMessage = authErrorMessage,
+                            appLanguage = initialLanguage,
+                            onContinueWithGoogle = triggerGoogleSignIn
+                        )
+                    }
+                }
+            } else if (showPilotClearance) {
+                FpsFixerTheme(themeMode = initialThemeMode) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = com.example.ui.theme.LocalAppColors.current.bg
+                    ) {
+                        PilotClearanceHud(
+                            displayName = activeUser.displayName.orEmpty(),
+                            email = activeUser.email.orEmpty(),
+                            appLanguage = initialLanguage,
+                            onComplete = { showPilotClearance = false }
+                        )
+                    }
+                }
+            } else {
+                // Strictly isolate ViewModel & Firestore repositories per authenticated UID
+                key(activeUser.uid) {
+                    val databaseId = remember { getString(R.string.firestore_database_id) }
+                    val firestore = remember(databaseId) {
+                        FirebaseFirestore.getInstance(databaseId)
+                    }
+                    val cloudRepo = remember(activeUser.uid, firestore) {
+                        CloudAccountRepository(firestore = firestore, userId = activeUser.uid)
+                    }
+                    val uidViewModel: FpsFixerViewModel = viewModel(
+                        key = activeUser.uid,
+                        factory = FpsFixerViewModel.Factory(
+                            application = application,
+                            userId = activeUser.uid,
+                            accountDisplayName = activeUser.displayName.orEmpty(),
+                            accountEmail = activeUser.email.orEmpty(),
+                            cloudRepo = cloudRepo
+                        )
                     )
+                    val themeMode by uidViewModel.themeMode.collectAsState()
+
+                    FpsFixerTheme(themeMode = themeMode) {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = com.example.ui.theme.LocalAppColors.current.bg
+                        ) {
+                            Crossfade(
+                                targetState = activeUser.uid,
+                                animationSpec = tween(durationMillis = if (isReducedMotion) 0 else 200),
+                                label = "authenticated_cockpit_fade"
+                            ) { _ ->
+                                FpsFixerApp(
+                                    viewModel = uidViewModel,
+                                    skipOpeningIntro = true,
+                                    onCopyToClipboard = { text ->
+                                        copyRawToClipboard(text)
+                                        uidViewModel.showCopiedToast(
+                                            Localization.t("toast_copied", uidViewModel.appLanguage.value)
+                                        )
+                                    },
+                                    onSignOut = {
+                                        rootScope.launch {
+                                            GoogleAuthManager.signOut(
+                                                context = this@MainActivity,
+                                                onBeforeSignOut = { uidViewModel.detachCloudListeners() }
+                                            )
+                                            currentUser = null
+                                            showPilotClearance = false
+                                            authErrorMessage = null
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    override fun onNewIntent(intent: android.content.Intent) {
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingDeepLink(intent)
     }
 
-    private fun handleIncomingDeepLink(intent: android.content.Intent?) {
+    private fun handleIncomingDeepLink(intent: Intent?) {
         try {
             val uri = intent?.data ?: return
             val isSelfTestUri = (uri.scheme.equals("unlag", ignoreCase = true) && uri.host.equals("selftest", ignoreCase = true)) ||
                 uri.fragment.equals("selftest", ignoreCase = true) ||
                 uri.toString().contains("#selftest", ignoreCase = true)
             if (isSelfTestUri) {
-                viewModel.showSelfTest(true)
+                deepLinkSelfTestState.value = true
             }
         } catch (_: Throwable) {
             // Never allow malformed launch intents to block app startup
@@ -132,7 +352,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun FpsFixerApp(
     viewModel: FpsFixerViewModel,
-    onCopyToClipboard: (String) -> Unit
+    onCopyToClipboard: (String) -> Unit,
+    skipOpeningIntro: Boolean = false,
+    onSignOut: (() -> Unit)? = null
 ) {
     val filteredGames by viewModel.filteredGames.collectAsState()
     val trendingGames by viewModel.trendingGames.collectAsState()
@@ -168,6 +390,7 @@ fun FpsFixerApp(
     val themeMode by viewModel.themeMode.collectAsState()
     val allGames by viewModel.games.collectAsState()
     val copyMessage by viewModel.copyMessage.collectAsState()
+    val cloudSyncStatus by viewModel.cloudSyncStatus.collectAsState()
 
     // Priority 1 States
     val revealedRank by viewModel.revealedRank.collectAsState()
@@ -186,7 +409,7 @@ fun FpsFixerApp(
     val catalogLoadError by viewModel.catalogLoadError.collectAsState()
     val isOnline by viewModel.isOnline.collectAsState()
     val showPinShortcutPrompt by viewModel.shouldShowPinShortcutPrompt.collectAsState()
-    var hasFinishedLaunchIntro by rememberSaveable { mutableStateOf(false) }
+    var hasFinishedLaunchIntro by rememberSaveable { mutableStateOf(skipOpeningIntro) }
 
     val handlePinShortcutClick: () -> Unit = {
         val launched = PinShortcutHelper.requestPinUnLagShortcut(context)
@@ -196,7 +419,7 @@ fun FpsFixerApp(
         )
     }
 
-    // Item 1: Keep grid scroll position when returning from game page
+    // Keep grid scroll position when returning from game page
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
 
     // Unified auto-dismiss for feedback/copy/export toast across all screens
@@ -225,7 +448,7 @@ fun FpsFixerApp(
     Box(modifier = Modifier.fillMaxSize()) {
         Crossfade(
             targetState = stage,
-            animationSpec = tween(durationMillis = if (isReducedMotion) 0 else 220),
+            animationSpec = tween(durationMillis = if (isReducedMotion) 0 else 200),
             label = "root_stage_crossfade"
         ) { activeStage ->
             when (activeStage) {
@@ -271,14 +494,14 @@ fun FpsFixerApp(
                         onCopyJson = { jsonText ->
                             onCopyToClipboard(jsonText)
                             viewModel.showCopiedToast(
-                                com.example.util.Localization.t("toast_my_data_exported", appLanguage)
+                                Localization.t("toast_my_data_exported", appLanguage)
                             )
                         },
                         onDeleteEverything = {
                             viewModel.resetAllData()
                             viewModel.showMyData(false)
                             viewModel.showCopiedToast(
-                                com.example.util.Localization.t("toast_everything_deleted", appLanguage)
+                                Localization.t("toast_everything_deleted", appLanguage)
                             )
                         },
                         onBack = { viewModel.showMyData(false) }
@@ -438,14 +661,14 @@ fun FpsFixerApp(
                     val feedbackText = viewModel.buildFeedbackExportString()
                     onCopyToClipboard(feedbackText)
                     viewModel.showCopiedToast(
-                        com.example.util.Localization.t("toast_feedback_copied", appLanguage)
+                        Localization.t("toast_feedback_copied", appLanguage)
                     )
                 },
                 onCopyPresetReports = {
                     val reportsText = viewModel.buildPresetReportsExportString()
                     onCopyToClipboard(reportsText)
                     viewModel.showCopiedToast(
-                        com.example.util.Localization.t("toast_preset_reports_copied", appLanguage)
+                        Localization.t("toast_preset_reports_copied", appLanguage)
                     )
                 },
                 onOpenDataCheck = { viewModel.showDataCheck(true) },
@@ -455,11 +678,15 @@ fun FpsFixerApp(
                 onOpenChangelog = { viewModel.showChangelog(true) },
                 diagnosticsCount = diagnosticEvents.size,
                 onOpenDiagnostics = { viewModel.showDiagnostics(true) },
+                accountDisplayName = viewModel.accountDisplayName,
+                accountEmail = viewModel.accountEmail,
+                cloudSyncStatus = cloudSyncStatus,
+                onSignOut = onSignOut,
                 onViewDisclaimer = {
                     viewModel.showDisclaimerBanner()
                     viewModel.showSettingsDialog(false)
                     viewModel.showCopiedToast(
-                        com.example.util.Localization.t("toast_disclaimer_shown", appLanguage)
+                        Localization.t("toast_disclaimer_shown", appLanguage)
                     )
                 }
             )
@@ -510,10 +737,14 @@ fun FpsFixerApp(
                 isProfileSheetOpen = isProfileSheetOpen,
                 pcConfig = pcConfig,
                 unlockedBadges = unlockedBadges,
-                winsSummary = winsSummary
+                winsSummary = winsSummary,
+                accountDisplayName = viewModel.accountDisplayName,
+                accountEmail = viewModel.accountEmail,
+                cloudSyncStatus = cloudSyncStatus
             ),
             appLanguage = appLanguage,
-            onAction = viewModel::dispatch
+            onAction = viewModel::dispatch,
+            onSignOut = onSignOut
         )
 
         // Lazy-loaded Isolated Share Card Module
@@ -528,7 +759,7 @@ fun FpsFixerApp(
             onAction = viewModel::dispatch
         )
 
-        // Stage 2 Item 4: "How we test" info sheet
+        // "How we test" info sheet
         if (isHowWeTestOpen) {
             HowWeTestSheet(
                 appLanguage = appLanguage,
@@ -536,7 +767,7 @@ fun FpsFixerApp(
             )
         }
 
-        // Stage 5 Item 4: Changelog modal sheet
+        // Changelog modal sheet
         if (isChangelogOpen) {
             ChangelogSheet(
                 appLanguage = appLanguage,
@@ -544,7 +775,7 @@ fun FpsFixerApp(
             )
         }
 
-        // Stage 2 Item 5: "Report a wrong preset" dialog
+        // "Report a wrong preset" dialog
         if (isReportPresetDialogOpen && currentGame != null) {
             ReportWrongPresetDialog(
                 game = currentGame,
@@ -558,7 +789,7 @@ fun FpsFixerApp(
                     val reportsText = viewModel.buildPresetReportsExportString()
                     onCopyToClipboard(reportsText)
                     viewModel.showCopiedToast(
-                        com.example.util.Localization.t("toast_preset_reports_copied", appLanguage)
+                        Localization.t("toast_preset_reports_copied", appLanguage)
                     )
                 }
             )

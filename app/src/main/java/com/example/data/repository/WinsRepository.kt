@@ -128,6 +128,30 @@ class WinsRepository(
         return arr
     }
 
+    fun replaceFromCloud(cloudRecords: List<UserWinRecord>) {
+        val bounded = cloudRecords.take(MAX_RECORDS)
+        val arr = JSONArray()
+        bounded.forEach { win ->
+            val obj = JSONObject().apply {
+                put("gameTitle", win.gameTitle)
+                win.fpsBefore?.let { put("fpsBefore", it) }
+                win.fpsAfter?.let { put("fpsAfter", it) }
+                put("timestamp", win.timestamp)
+            }
+            arr.put(obj)
+        }
+        storage.putJsonArray(DOMAIN, KEY_RECORDS, arr)
+
+        val validGains = bounded.mapNotNull { it.gain }
+        val avgGain = if (validGains.isNotEmpty()) validGains.average().toInt() else null
+
+        _winsSummary.value = WinsSummary(
+            totalGamesTuned = bounded.size,
+            averageGainFps = avgGain,
+            records = bounded
+        )
+    }
+
     fun clearAll() {
         storage.clearDomain(DOMAIN)
         _winsSummary.value = WinsSummary(totalGamesTuned = 0, averageGainFps = null, records = emptyList())

@@ -59,7 +59,10 @@ data class BadgesSlice(
     val isProfileSheetOpen: Boolean = false,
     val pcConfig: UserPcConfig,
     val unlockedBadges: Set<Badge> = emptySet(),
-    val winsSummary: WinsSummary = WinsSummary(0, null, emptyList())
+    val winsSummary: WinsSummary = WinsSummary(0, null, emptyList()),
+    val accountDisplayName: String = "",
+    val accountEmail: String = "",
+    val cloudSyncStatus: com.example.cloud.CloudSyncStatus = com.example.cloud.CloudSyncStatus.LocalOnly
 )
 
 data class LanguageSlice(

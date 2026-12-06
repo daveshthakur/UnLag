@@ -62,7 +62,11 @@ fun ProfileBadgesSheet(
     unlockedBadges: Set<Badge>,
     winsSummary: WinsSummary,
     onDismiss: () -> Unit,
-    appLanguage: AppLanguage = AppLanguage.ENGLISH
+    appLanguage: AppLanguage = AppLanguage.ENGLISH,
+    accountDisplayName: String = "",
+    accountEmail: String = "",
+    cloudSyncStatus: com.example.cloud.CloudSyncStatus = com.example.cloud.CloudSyncStatus.LocalOnly,
+    onSignOut: (() -> Unit)? = null
 ) {
     val colors = LocalAppColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -122,6 +126,77 @@ fun ProfileBadgesSheet(
             }
 
             HorizontalDivider(color = colors.border)
+
+            if (accountEmail.isNotBlank() || accountDisplayName.isNotBlank()) {
+                val syncLabelKey = when (cloudSyncStatus) {
+                    com.example.cloud.CloudSyncStatus.Synced -> "account_synced_badge"
+                    com.example.cloud.CloudSyncStatus.Syncing -> "account_syncing_badge"
+                    else -> "account_offline_badge"
+                }
+                val syncColor = when (cloudSyncStatus) {
+                    com.example.cloud.CloudSyncStatus.Synced -> colors.accentLime
+                    com.example.cloud.CloudSyncStatus.Syncing -> colors.accentCyan
+                    else -> colors.warningAmber
+                }
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, colors.border, RoundedCornerShape(14.dp)),
+                    colors = CardDefaults.cardColors(containerColor = colors.surfaceElevated),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = accountDisplayName.ifBlank { accountEmail },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.text,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (accountEmail.isNotBlank() && accountDisplayName.isNotBlank()) {
+                                Text(
+                                    text = accountEmail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textMuted,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Text(
+                                text = Localization.t(syncLabelKey, appLanguage),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = syncColor,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (onSignOut != null) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onSignOut,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                            ) {
+                                Text(
+                                    text = Localization.t("account_sign_out_btn", appLanguage),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.dangerCoral,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             // Rig Rank Summary Card
             Card(

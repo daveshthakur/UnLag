@@ -1,14 +1,9 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -24,17 +20,14 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
@@ -70,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -80,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.data.model.CommunityFeedback
 import com.example.data.model.Game
 import com.example.data.model.PresetMode
@@ -239,15 +234,38 @@ fun GameDetailScreen(
                 val isNarrow = maxWidth < 360.dp
                 val stackBanners = maxWidth < 400.dp
 
-                Column(
+                val heroFallbackBrush = remember(colors.surfaceElevated, colors.surface) {
+                    Brush.radialGradient(listOf(colors.surfaceElevated, colors.surface))
+                }
+                val heroBottomScrim = remember(colors.bg) {
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, colors.bg.copy(alpha = 0.94f)),
+                        startY = 80f
+                    )
+                }
+                val heroImageRequest = remember(game.imageUrl, imageRetryTick, isReducedMotion) {
+                    if (game.imageUrl.isNotBlank()) {
+                        ImageRequest.Builder(context)
+                            .data(game.imageUrl)
+                            .size(920, 430)
+                            .precision(Precision.INEXACT)
+                            .setParameter("retry", imageRetryTick)
+                            .crossfade(if (isReducedMotion) 0 else 150)
+                            .build()
+                    } else {
+                        null
+                    }
+                }
+
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = ResponsiveLayout.MaxDetailWidth)
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = hPad, end = hPad, top = 16.dp, bottom = 32.dp),
+                        .widthIn(max = ResponsiveLayout.MaxDetailWidth),
+                    contentPadding = PaddingValues(start = hPad, end = hPad, top = 16.dp, bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     if (!isOnline) {
+                        item(key = "detail_offline_banner", contentType = "banner") {
                         Box(
                             modifier = Modifier
                                 .testTag("detail_offline_banner")
@@ -327,9 +345,11 @@ fun GameDetailScreen(
                                 }
                             }
                         }
+                        }
                     }
 
                     // Hero Banner
+                    item(key = "detail_hero_banner", contentType = "hero") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -339,13 +359,9 @@ fun GameDetailScreen(
                             .background(colors.surfaceElevated)
                             .border(1.2.dp, colors.border, RoundedCornerShape(16.dp))
                     ) {
-                        if (!imageFailed && game.imageUrl.isNotBlank()) {
+                        if (!imageFailed && heroImageRequest != null) {
                             AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(game.imageUrl)
-                                    .setParameter("retry", imageRetryTick)
-                                    .crossfade(!isReducedMotion)
-                                    .build(),
+                                model = heroImageRequest,
                                 imageLoader = imageLoader,
                                 contentDescription = "${game.name} banner",
                                 contentScale = ContentScale.Crop,
@@ -354,15 +370,11 @@ fun GameDetailScreen(
                             )
                         }
 
-                        if (imageFailed || game.imageUrl.isBlank()) {
+                        if (imageFailed || heroImageRequest == null) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(
-                                        Brush.radialGradient(
-                                            listOf(colors.surfaceElevated, colors.surface)
-                                        )
-                                    ),
+                                    .background(heroFallbackBrush),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Column(
@@ -443,12 +455,7 @@ fun GameDetailScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(Color.Transparent, colors.bg.copy(alpha = 0.94f)),
-                                    startY = 80f
-                                )
-                            )
+                            .background(heroBottomScrim)
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         contentAlignment = Alignment.BottomStart
                     ) {
@@ -513,9 +520,11 @@ fun GameDetailScreen(
                         }
                     }
                 }
+                }
 
                 // PATCH ALERT & PERFORMANCE IMPACT CARD (if present)
                 game.patchAlert?.let { alert ->
+                    item(key = "detail_patch_alert", contentType = "patch_alert") {
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -610,9 +619,11 @@ fun GameDetailScreen(
                             }
                         }
                     }
+                    }
                 }
 
-                // Balanced Quality vs Max FPS sliding toggle bar
+                // Balanced Quality vs Max FPS sliding toggle bar (GPU-composited translationX)
+                item(key = "detail_preset_mode_toggle", contentType = "mode_toggle") {
                 val isBalanced = pcConfig.presetMode == PresetMode.BALANCED
                 BoxWithConstraints(
                     modifier = Modifier
@@ -623,19 +634,21 @@ fun GameDetailScreen(
                         .padding(4.dp)
                 ) {
                     val halfWidth = maxWidth / 2
-                    val indicatorOffset by animateDpAsState(
-                        targetValue = if (isBalanced) 0.dp else halfWidth,
+                    val slideFraction by animateFloatAsState(
+                        targetValue = if (isBalanced) 0f else 1f,
                         animationSpec = if (isReducedMotion) {
                             tween(0)
                         } else {
-                            tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                            tween(durationMillis = 190, easing = FastOutSlowInEasing)
                         },
-                        label = "tab_slide_indicator"
+                        label = "tab_slide_fraction"
                     )
 
                     Box(
                         modifier = Modifier
-                            .offset(x = indicatorOffset)
+                            .graphicsLayer {
+                                translationX = size.width * slideFraction
+                            }
                             .width(halfWidth)
                             .height(44.dp)
                             .clip(RoundedCornerShape(10.dp))
@@ -695,8 +708,10 @@ fun GameDetailScreen(
                         }
                     }
                 }
+                }
 
                 // Settings Breakdown
+                item(key = "detail_settings_list", contentType = "settings_list") {
                 if (presetResult == null) {
                     Box(
                         modifier = Modifier
@@ -728,9 +743,11 @@ fun GameDetailScreen(
                         onLogWin = onLogWin
                     )
                 }
+                }
 
                 // Post-First-Tune Android Shortcut Pin Prompt
                 if (showPinShortcutPrompt) {
+                    item(key = "detail_pin_shortcut", contentType = "pin_shortcut") {
                     Box(
                         modifier = Modifier
                             .testTag("detail_pin_shortcut_prompt_card")
@@ -828,9 +845,11 @@ fun GameDetailScreen(
                             }
                         }
                     }
+                    }
                 }
 
                 // STORE AVAILABILITY CARD
+                item(key = "detail_store_card", contentType = "store_card") {
                 val stores = game.stores
                 val resolvedSteamId = stores.steam ?: game.steamAppId.takeIf { it > 0L }
 
@@ -1017,8 +1036,10 @@ fun GameDetailScreen(
                         }
                     }
                 }
+                }
 
                 // Online Lag / Ping note
+                item(key = "detail_online_lag_banner", contentType = "lag_banner") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1040,8 +1061,11 @@ fun GameDetailScreen(
                         textAlign = TextAlign.Center
                     )
                 }
+                }
 
-                // Footer attribution
+                // Footer attribution & legal links
+                item(key = "detail_footer", contentType = "footer") {
+                Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = Localization.t("attribution_footer", appLanguage),
                     style = MaterialTheme.typography.bodySmall,
@@ -1101,6 +1125,8 @@ fun GameDetailScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                }
+                }
                 }
             }
             }

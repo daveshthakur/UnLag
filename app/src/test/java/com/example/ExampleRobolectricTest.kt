@@ -877,21 +877,20 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         val heroTitle = composeTestRule.onNodeWithTag("game_detail_hero_title")
-        val copyBtn = composeTestRule.onNodeWithTag("copy_settings_button")
-        val shareBtn = composeTestRule.onNodeWithTag("share_loadout_button")
-
         heroTitle.assertIsDisplayed()
-        copyBtn.performScrollTo().assertIsDisplayed()
-        shareBtn.performScrollTo().assertIsDisplayed()
-
         val heroBounds = heroTitle.getBoundsInRoot()
-        val copyBounds = copyBtn.getBoundsInRoot()
-        val shareBounds = shareBtn.getBoundsInRoot()
-
         assertTrue("Hero title exceeded 320dp width", heroBounds.right.value <= 321f)
+
+        val copyBtn = composeTestRule.onNodeWithTag("copy_settings_button")
+        copyBtn.performScrollTo().assertIsDisplayed()
+        val copyBounds = copyBtn.getBoundsInRoot()
         assertTrue("Copy button exceeded 320dp width", copyBounds.right.value <= 321f)
-        assertTrue("Share button exceeded 320dp width", shareBounds.right.value <= 321f)
         assertTrue("Copy button height >= 48dp", (copyBounds.bottom.value - copyBounds.top.value) >= 48f)
+
+        val shareBtn = composeTestRule.onNodeWithTag("share_loadout_button")
+        shareBtn.performScrollTo().assertIsDisplayed()
+        val shareBounds = shareBtn.getBoundsInRoot()
+        assertTrue("Share button exceeded 320dp width", shareBounds.right.value <= 321f)
         assertTrue("Share button height >= 48dp", (shareBounds.bottom.value - shareBounds.top.value) >= 48f)
     }
 
@@ -1222,5 +1221,102 @@ class ExampleRobolectricTest {
             com.example.core.DiagnosticsStore.events.value.size
         )
     }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w390dp-h844dp")
+    fun cockpitIgnition_authScreenRendersReactorAndGoogleSignInCta() {
+        var googleSignInClicked = false
+        composeTestRule.mainClock.autoAdvance = false
+
+        composeTestRule.setContent {
+            FpsFixerTheme(themeMode = AppThemeMode.DARK) {
+                com.example.ui.components.AuthScreen(
+                    isLoading = false,
+                    errorMessage = "Network hiccup — retry",
+                    onContinueWithGoogle = { googleSignInClicked = true }
+                )
+            }
+        }
+        composeTestRule.mainClock.advanceTimeByFrame()
+
+        composeTestRule.onNodeWithTag("auth_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("cockpit_ignition_reactor").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("auth_error_banner").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("google_sign_in_button").performClick()
+        assertTrue("1-tap Continue with Google button should invoke sign-in callback", googleSignInClicked)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w390dp-h844dp")
+    fun pilotClearanceHud_displaysCallsignAndCompletesOnTap() {
+        var completed = false
+        composeTestRule.mainClock.autoAdvance = false
+
+        composeTestRule.setContent {
+            FpsFixerTheme(themeMode = AppThemeMode.DARK) {
+                com.example.ui.components.PilotClearanceHud(
+                    displayName = "Commander Nova",
+                    email = "nova@example.com",
+                    onComplete = { completed = true }
+                )
+            }
+        }
+        composeTestRule.mainClock.advanceTimeByFrame()
+
+        composeTestRule.onNodeWithTag("pilot_clearance_hud").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("pilot_clearance_hud").performClick()
+        assertTrue("Tapping Pilot Clearance HUD should allow instant skip into cockpit", completed)
+    }
+
+    @Test
+    fun expandedCatalog_contains85GamesAndAuthentic2024To2026AaaTitles() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val repo = com.example.data.repository.GameRepository(context)
+        val games = kotlinx.coroutines.runBlocking { repo.getGames() }
+
+        assertEquals("Expanded catalog must contain exactly 85 games", 85, games.size)
+
+        val newAaaIds = listOf(
+            "avowed", "civilization-7", "dragon-age-veilguard", "star-wars-outlaws",
+            "final-fantasy-16", "stellar-blade", "elden-ring-nightreign", "mafia-the-old-country",
+            "cod-black-ops-6", "ea-sports-fc-25", "tekken-8", "like-a-dragon-infinite-wealth",
+            "metaphor-refantazio", "persona-3-reload", "frostpunk-2", "until-dawn-2024",
+            "horizon-zero-dawn-remastered", "rise-of-the-ronin", "first-berserker-khazan",
+            "wuchang-fallen-feathers"
+        )
+        newAaaIds.forEach { id ->
+            val g = games.firstOrNull { it.id == id }
+            assertNotNull("Missing new AAA title $id", g)
+            assertEquals("Expected 84 presets for $id", 84, g!!.presets.size)
+        }
+
+        val rtx4080 = sampleStage4Pc().copy(
+            gpuSeries = "RTX 40 Series",
+            gpuModel = "GeForce RTX 4080",
+            vramGb = 16,
+            resolution = "1440p",
+            targetFps = 120
+        )
+
+        // Native-only releases (no in-game upscaler/FG) must never fabricate DLSS or Frame Gen
+        val nightreign = games.first { it.id == "elden-ring-nightreign" }
+        val nrPreset = com.example.engine.FpsRuleEngine.generateRecommendedSettings(nightreign, rtx4080)
+        assertTrue(!nrPreset.hasInGameUpscaler)
+        assertEquals(null, nrPreset.frameGenRecommendation)
+
+        val metaphor = games.first { it.id == "metaphor-refantazio" }
+        val metaPreset = com.example.engine.FpsRuleEngine.generateRecommendedSettings(metaphor, rtx4080)
+        assertTrue(!metaPreset.hasInGameUpscaler)
+        assertEquals(null, metaPreset.frameGenRecommendation)
+
+        // UE5 + DLSS + FG release recommends DLSS & Frame Gen cleanly on RTX 4080
+        val avowed = games.first { it.id == "avowed" }
+        val avowedPreset = com.example.engine.FpsRuleEngine.generateRecommendedSettings(avowed, rtx4080)
+        assertTrue(avowedPreset.hasInGameUpscaler)
+        assertTrue(avowedPreset.upscalerRecommendation.contains("DLSS"))
+        assertNotNull(avowedPreset.frameGenRecommendation)
+    }
 }
+
 

@@ -10,7 +10,6 @@ import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -81,6 +81,7 @@ fun FpsArcGaugeHero(
     onToggleMode: () -> Unit,
     onCycleTargetFps: () -> Unit,
     appLanguage: AppLanguage = AppLanguage.ENGLISH,
+    isAmbientActive: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalAppColors.current
@@ -133,7 +134,8 @@ fun FpsArcGaugeHero(
     )
 
     val isLifecycleResumed = com.example.util.rememberIsLifecycleResumed()
-    val glowAlphaState: androidx.compose.runtime.State<Float> = if (isReducedMotion || !isLifecycleResumed) {
+    val shouldAnimateGlow = !isReducedMotion && isLifecycleResumed && isAmbientActive
+    val glowAlphaState: androidx.compose.runtime.State<Float> = if (!shouldAnimateGlow) {
         remember { androidx.compose.runtime.mutableFloatStateOf(0.38f) }
     } else {
         val infiniteTransition = rememberInfiniteTransition(label = "gauge_ambient_pulse")
@@ -148,18 +150,19 @@ fun FpsArcGaugeHero(
         )
     }
 
-    val compactGpuName = pc.gpuModel.replace("GeForce ", "").replace("NVIDIA ", "")
+    val cardBgBrush = remember(colors.surfaceElevated, colors.surface) {
+        Brush.linearGradient(listOf(colors.surfaceElevated, colors.surface))
+    }
+    val compactGpuName = remember(pc.gpuModel) {
+        pc.gpuModel.replace("GeForce ", "").replace("NVIDIA ", "")
+    }
 
     BoxWithConstraints(
         modifier = modifier
             .testTag("fps_arc_gauge_hero")
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(colors.surfaceElevated, colors.surface)
-                )
-            )
+            .background(cardBgBrush)
             .border(
                 1.2.dp,
                 Brush.horizontalGradient(
@@ -186,98 +189,98 @@ fun FpsArcGaugeHero(
                 modifier = Modifier.size(gaugeBoxSize),
                 contentAlignment = Alignment.Center
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokePx = 10.dp.toPx()
-                    val pad = strokePx / 2f + 6.dp.toPx()
-                    val arcSize = Size(size.width - pad * 2f, size.height - pad * 2f)
-                    val topLeft = Offset(pad, pad)
-                    val startAngle = 150f
-                    val maxSweep = 240f
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    val outerRadius = arcSize.width / 2f
-
-                    val glowAlpha = glowAlphaState.value
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                animatedAccent.copy(alpha = glowAlpha * 0.35f),
-                                Color.Transparent
-                            ),
-                            center = center,
-                            radius = outerRadius
-                        ),
-                        radius = outerRadius,
-                        center = center
-                    )
-
-                    val tickCount = 16
-                    for (i in 0..tickCount) {
-                        val deg = startAngle + (maxSweep * i / tickCount.toFloat())
-                        val rad = deg * (PI / 180.0)
-                        val rInner = outerRadius - 10.dp.toPx()
-                        val rOuter = outerRadius - 6.dp.toPx()
-                        val p1 = Offset(
-                            center.x + (rInner * cos(rad)).toFloat(),
-                            center.y + (rInner * sin(rad)).toFloat()
-                        )
-                        val p2 = Offset(
-                            center.x + (rOuter * cos(rad)).toFloat(),
-                            center.y + (rOuter * sin(rad)).toFloat()
-                        )
-                        val tickActive = (i / tickCount.toFloat()) <= animatedProgress
-                        drawLine(
-                            color = if (tickActive) animatedAccent.copy(alpha = 0.75f) else colors.border,
-                            start = p1,
-                            end = p2,
-                            strokeWidth = 1.5.dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                    }
-
-                    drawArc(
-                        color = colors.border.copy(alpha = 0.7f),
-                        startAngle = startAngle,
-                        sweepAngle = maxSweep,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                    )
-
-                    val activeSweep = (maxSweep * animatedProgress).coerceAtLeast(4f)
-                    drawArc(
-                        brush = Brush.sweepGradient(
-                            colors = listOf(
-                                colors.accentCyan,
-                                colors.accentLime,
-                                animatedAccent
-                            ),
-                            center = center
-                        ),
-                        startAngle = startAngle,
-                        sweepAngle = activeSweep,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                    )
-
-                    val tipRad = (startAngle + activeSweep) * (PI / 180.0)
-                    val tipOffset = Offset(
-                        center.x + (outerRadius * cos(tipRad)).toFloat(),
-                        center.y + (outerRadius * sin(tipRad)).toFloat()
-                    )
-                    drawCircle(
-                        color = animatedAccent.copy(alpha = glowAlpha),
-                        radius = 8.dp.toPx(),
-                        center = tipOffset
-                    )
-                    drawCircle(
-                        color = Color.White,
-                        radius = 3.5.dp.toPx(),
-                        center = tipOffset
-                    )
-                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val strokePx = 10.dp.toPx()
+                            val pad = strokePx / 2f + 6.dp.toPx()
+                            val arcSize = Size(size.width - pad * 2f, size.height - pad * 2f)
+                            val topLeft = Offset(pad, pad)
+                            val startAngle = 150f
+                            val maxSweep = 240f
+                            val center = Offset(size.width / 2f, size.height / 2f)
+                            val outerRadius = arcSize.width / 2f
+                            val tickInner = outerRadius - 10.dp.toPx()
+                            val tickOuter = outerRadius - 6.dp.toPx()
+                            val tickStrokeWidth = 1.5.dp.toPx()
+                            val tipGlowRadius = 8.dp.toPx()
+                            val tipDotRadius = 3.5.dp.toPx()
+                            val arcStroke = Stroke(width = strokePx, cap = StrokeCap.Round)
+                            val sweepBrush = Brush.sweepGradient(
+                                colors = listOf(colors.accentCyan, colors.accentLime, animatedAccent),
+                                center = center
+                            )
+                            val radialBaseBrush = Brush.radialGradient(
+                                colors = listOf(animatedAccent.copy(alpha = 0.24f), Color.Transparent),
+                                center = center,
+                                radius = outerRadius
+                            )
+                            val tickCount = 16
+                            val tickPairs = Array(tickCount + 1) { i ->
+                                val deg = startAngle + (maxSweep * i / tickCount.toFloat())
+                                val rad = deg * (PI / 180.0)
+                                val c = cos(rad).toFloat()
+                                val s = sin(rad).toFloat()
+                                Offset(center.x + tickInner * c, center.y + tickInner * s) to
+                                    Offset(center.x + tickOuter * c, center.y + tickOuter * s)
+                            }
+                            onDrawBehind {
+                                val glowAlpha = glowAlphaState.value
+                                drawCircle(
+                                    brush = radialBaseBrush,
+                                    radius = outerRadius,
+                                    center = center,
+                                    alpha = (glowAlpha * 1.4f).coerceIn(0.25f, 1f)
+                                )
+                                for (i in 0..tickCount) {
+                                    val (p1, p2) = tickPairs[i]
+                                    val tickActive = (i / tickCount.toFloat()) <= animatedProgress
+                                    drawLine(
+                                        color = if (tickActive) animatedAccent.copy(alpha = 0.75f) else colors.border,
+                                        start = p1,
+                                        end = p2,
+                                        strokeWidth = tickStrokeWidth,
+                                        cap = StrokeCap.Round
+                                    )
+                                }
+                                drawArc(
+                                    color = colors.border.copy(alpha = 0.7f),
+                                    startAngle = startAngle,
+                                    sweepAngle = maxSweep,
+                                    useCenter = false,
+                                    topLeft = topLeft,
+                                    size = arcSize,
+                                    style = arcStroke
+                                )
+                                val activeSweep = (maxSweep * animatedProgress).coerceAtLeast(4f)
+                                drawArc(
+                                    brush = sweepBrush,
+                                    startAngle = startAngle,
+                                    sweepAngle = activeSweep,
+                                    useCenter = false,
+                                    topLeft = topLeft,
+                                    size = arcSize,
+                                    style = arcStroke
+                                )
+                                val tipRad = (startAngle + activeSweep) * (PI / 180.0)
+                                val tipOffset = Offset(
+                                    center.x + (outerRadius * cos(tipRad)).toFloat(),
+                                    center.y + (outerRadius * sin(tipRad)).toFloat()
+                                )
+                                drawCircle(
+                                    color = animatedAccent.copy(alpha = glowAlpha),
+                                    radius = tipGlowRadius,
+                                    center = tipOffset
+                                )
+                                drawCircle(
+                                    color = Color.White,
+                                    radius = tipDotRadius,
+                                    center = tipOffset
+                                )
+                            }
+                        }
+                )
 
                 // Center Gauge Readout
                 Column(

@@ -44,6 +44,13 @@ class BadgeRepository(
         }
     }
 
+    fun replaceFromCloud(badges: Set<Badge>, loadoutsCopiedCount: Int) {
+        val ids = badges.map { it.id }.toSet()
+        storage.putStringSet(DOMAIN, KEY_UNLOCKED_IDS, ids)
+        storage.putInt(DOMAIN, KEY_LOADOUTS_COPIED, loadoutsCopiedCount.coerceIn(0, 100_000))
+        _unlockedBadges.value = badges
+    }
+
     fun clearAll() {
         storage.clearDomain(DOMAIN)
         _unlockedBadges.value = emptySet()

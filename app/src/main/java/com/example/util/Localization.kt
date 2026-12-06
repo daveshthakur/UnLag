@@ -521,7 +521,37 @@ object Localization {
         "selftest_rerun_btn" to "Re-run Checks",
         "copy_short_btn" to "Copy",
         "selftest_open_diagnostics_btn" to "Open Local Diagnostics (%d events)",
-        "toast_selftest_copied" to "Self-test report copied!"
+        "toast_selftest_copied" to "Self-test report copied!",
+
+        // Auth Gate & Cloud Account Sync
+        "auth_gate_title" to "Sign in to UnLag",
+        "auth_gate_subtitle" to "One Google account unlocks cloud-synced PC rig presets, My Wins logs, badges, and 85+ exact game menus.",
+        "auth_feat_rig_title" to "Your PC Rig, Always Ready",
+        "auth_feat_rig_desc" to "Sync GPU, VRAM, resolution & FPS target securely across devices.",
+        "auth_feat_menus_title" to "85+ Exact In-Game Menus",
+        "auth_feat_menus_desc" to "Verified 2024–2026 AAA settings & real upscaler ladders only.",
+        "auth_feat_sync_title" to "Cloud My Wins & Badges",
+        "auth_feat_sync_desc" to "Keep your FPS boost logs and Rig Rank badges safe in the cloud.",
+        "auth_continue_google" to "Continue with Google",
+        "auth_signing_in" to "Signing in with Google...",
+        "auth_privacy_note" to "Secured by Google Sign-In & Firebase. Only your UnLag profile syncs.",
+        "account_section_title" to "UNLAG ACCOUNT",
+        "account_synced_badge" to "Cloud Synced",
+        "account_syncing_badge" to "Syncing...",
+        "account_offline_badge" to "Offline Cache",
+        "account_sign_out_btn" to "Sign Out",
+        "account_sign_out_desc" to "Disconnect Google account and return to sign-in",
+        "account_signed_in_as" to "Signed in as %s",
+        "toast_signed_out" to "Signed out of UnLag.",
+        "auth_hud_standby" to "COCKPIT STANDBY // HOLD TO BOOT",
+        "auth_hud_charging" to "IGNITION CHARGING // %d%%",
+        "auth_hud_authenticating" to "VERIFYING PILOT CREDENTIALS...",
+        "auth_hud_retry_ready" to "LINK INTERRUPTED // RETRY READY",
+        "auth_hold_to_boot" to "HOLD TO BOOT",
+        "auth_reactor_cd" to "Cockpit Ignition Reactor — Press and hold to boot with Google Sign-In",
+        "clearance_granted_badge" to "CLEARANCE GRANTED",
+        "clearance_welcome_fmt" to "Welcome, %s",
+        "clearance_cloud_linked" to "CLOUD VAULT LINKED · COCKPIT UNLOCKED"
     )
 
     private val hinglishStrings = mapOf(
@@ -997,6 +1027,36 @@ object Localization {
         "selftest_rerun_btn" to "Dobara Chalayein",
         "copy_short_btn" to "Copy",
         "selftest_open_diagnostics_btn" to "Local Diagnostics Kholein (%d events)",
-        "toast_selftest_copied" to "Self-test report copy ho gaya!"
+        "toast_selftest_copied" to "Self-test report copy ho gaya!",
+
+        // Auth Gate & Cloud Account Sync
+        "auth_gate_title" to "UnLag Mein Sign In Karein",
+        "auth_gate_subtitle" to "Ek Google account se apna PC rig, My Wins FPS logs, badges aur 85+ exact PC game settings cloud par sync rakhein.",
+        "auth_feat_rig_title" to "Aapka PC Rig Hamesha Ready",
+        "auth_feat_rig_desc" to "GPU, VRAM, resolution aur FPS target sab devices par safe sync.",
+        "auth_feat_menus_title" to "85+ Exact In-Game Menus",
+        "auth_feat_menus_desc" to "2024–2026 ke top AAA games ki authentic graphics settings aur upscalers.",
+        "auth_feat_sync_title" to "Cloud My Wins aur Badges",
+        "auth_feat_sync_desc" to "Apne FPS gain logs aur Rig Rank badges hamesha cloud mein save rakhein.",
+        "auth_continue_google" to "Google Se Continue Karein",
+        "auth_signing_in" to "Google se sign in ho raha hai...",
+        "auth_privacy_note" to "Google Sign-In aur Firebase se secure. Sirf aapka UnLag profile sync hota hai.",
+        "account_section_title" to "UNLAG ACCOUNT",
+        "account_synced_badge" to "Cloud Synced",
+        "account_syncing_badge" to "Sync Ho Raha Hai...",
+        "account_offline_badge" to "Offline Cache",
+        "account_sign_out_btn" to "Sign Out",
+        "account_sign_out_desc" to "Google account disconnect karein aur sign-in par jaayein",
+        "account_signed_in_as" to "Signed in: %s",
+        "toast_signed_out" to "UnLag se sign out ho gaya.",
+        "auth_hud_standby" to "COCKPIT READY // BOOT KE LIYE HOLD KAREIN",
+        "auth_hud_charging" to "IGNITION CHARGE // %d%%",
+        "auth_hud_authenticating" to "GOOGLE ACCOUNT VERIFY HO RAHA HAI...",
+        "auth_hud_retry_ready" to "CONNECTION RUKA // DOBARA TRY KAREIN",
+        "auth_hold_to_boot" to "HOLD TO BOOT",
+        "auth_reactor_cd" to "Cockpit Ignition Reactor — Google Sign-In start karne ke liye hold karein",
+        "clearance_granted_badge" to "CLEARANCE GRANTED",
+        "clearance_welcome_fmt" to "Swagat hai, %s",
+        "clearance_cloud_linked" to "CLOUD VAULT LINKED · COCKPIT UNLOCKED"
     )
 }

@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -28,8 +27,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.data.model.Game
 import com.example.ui.theme.LocalAppColors
 import com.example.util.AppLanguage
@@ -57,13 +57,16 @@ import com.example.util.Localization
 import com.example.util.accessibleFocusRing
 import com.example.util.rememberIsReducedMotion
 import com.example.util.rememberSkeletonAlpha
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
+/**
+ * 120fps-optimized GameCard:
+ * - Zero per-scroll Animatable/LaunchedEffect churn while flinging across 85+ cards.
+ * - Cached Brushes, bounded Coil ImageRequest decoding (460x215 INEXACT), and GPU-composited press scale + neon ripple.
+ */
 @Composable
 fun GameCard(
     game: Game,
-    index: Int = 0,
+    @Suppress("UNUSED_PARAMETER") index: Int = 0,
     onClick: () -> Unit,
     appLanguage: AppLanguage = AppLanguage.ENGLISH,
     modifier: Modifier = Modifier
@@ -74,31 +77,44 @@ fun GameCard(
     val isReducedMotion = rememberIsReducedMotion()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    var imageLoaded by remember(game.id) { mutableStateOf(false) }
     var imageFailed by remember(game.id) { mutableStateOf(false) }
 
     val steamHeaderRatio = 460f / 215f
 
-    val cardAlpha = remember(game.id) { Animatable(if (isReducedMotion) 1f else 0f) }
-    val cardSlide = remember(game.id) { Animatable(if (isReducedMotion) 0f else 14f) }
-
-    LaunchedEffect(game.id, isReducedMotion) {
-        if (!isReducedMotion) {
-            val staggerDelay = if (index < 8) (index * 18L) else 0L
-            if (staggerDelay > 0L) delay(staggerDelay)
-            launch { cardAlpha.animateTo(1f, animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing)) }
-            launch { cardSlide.animateTo(0f, animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing)) }
-        } else {
-            cardAlpha.snapTo(1f)
-            cardSlide.snapTo(0f)
-        }
-    }
-
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && !isReducedMotion) 0.97f else 1.0f,
-        animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing),
+        targetValue = if (isPressed && !isReducedMotion) 0.975f else 1.0f,
+        animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing),
         label = "card_scale"
     )
+
+    val cardGradient = remember(colors.surfaceElevated, colors.surface) {
+        Brush.verticalGradient(listOf(colors.surfaceElevated, colors.surface))
+    }
+    val artworkScrim = remember(colors.surface) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.Transparent,
+                Color.Transparent,
+                colors.surface.copy(alpha = 0.72f),
+                colors.surface
+            )
+        )
+    }
+    val fallbackBrush = remember(colors.surfaceElevated, colors.surface) {
+        Brush.radialGradient(listOf(colors.surfaceElevated, colors.surface))
+    }
+    val imageRequest = remember(game.imageUrl, isReducedMotion) {
+        if (game.imageUrl.isNotBlank()) {
+            ImageRequest.Builder(context)
+                .data(game.imageUrl)
+                .size(460, 215)
+                .precision(Precision.INEXACT)
+                .crossfade(if (isReducedMotion) 0 else 120)
+                .build()
+        } else {
+            null
+        }
+    }
 
     val initials = remember(game.name) {
         game.name.split(" ")
@@ -129,15 +145,9 @@ fun GameCard(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                alpha = cardAlpha.value
-                translationY = cardSlide.value
             }
             .clip(RoundedCornerShape(14.dp))
-            .background(
-                Brush.verticalGradient(
-                    listOf(colors.surfaceElevated, colors.surface)
-                )
-            )
+            .background(cardGradient)
             .border(
                 1.2.dp,
                 if (isPressed) colors.accentLime else colors.border,
@@ -146,7 +156,7 @@ fun GameCard(
             .accessibleFocusRing(colors.focusRing, RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = interactionSource,
-                indication = null,
+                indication = ripple(color = colors.accentLime.copy(alpha = 0.25f)),
                 onClick = onClick
             )
     ) {
@@ -159,54 +169,28 @@ fun GameCard(
                     .clip(RoundedCornerShape(topStart = 13.dp, topEnd = 13.dp))
                     .background(colors.surfaceElevated)
             ) {
-                if (!imageLoaded && !imageFailed) {
-                    val skeletonAlpha = rememberSkeletonAlpha(isReducedMotion)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(colors.surfaceElevated.copy(alpha = skeletonAlpha))
-                    )
-                }
-
-                if (!imageFailed && game.imageUrl.isNotBlank()) {
+                if (!imageFailed && imageRequest != null) {
                     AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(game.imageUrl)
-                            .crossfade(!isReducedMotion)
-                            .build(),
+                        model = imageRequest,
                         imageLoader = imageLoader,
                         contentDescription = "${game.name} cover",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
-                        onSuccess = { imageLoaded = true },
                         onError = { imageFailed = true }
                     )
 
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        Color.Transparent,
-                                        colors.surface.copy(alpha = 0.72f),
-                                        colors.surface
-                                    )
-                                )
-                            )
+                            .background(artworkScrim)
                     )
                 }
 
-                if (imageFailed || game.imageUrl.isBlank()) {
+                if (imageFailed || imageRequest == null) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(colors.surfaceElevated, colors.surface)
-                                )
-                            ),
+                            .background(fallbackBrush),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(
@@ -254,7 +238,7 @@ fun GameCard(
                 }
             }
 
-            // Spacious, clean card footer (grows cleanly on large font scale while keeping grid rows uniform)
+            // Spacious, clean card footer
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

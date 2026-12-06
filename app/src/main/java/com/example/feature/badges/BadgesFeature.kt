@@ -18,6 +18,7 @@ fun BadgesFeatureOverlay(
     slice: BadgesSlice,
     appLanguage: AppLanguage,
     onAction: (AppAction) -> Unit,
+    onSignOut: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (!FeatureFlags.badges || !slice.isProfileSheetOpen) return
@@ -32,6 +33,15 @@ fun BadgesFeatureOverlay(
             appLanguage = appLanguage,
             unlockedBadges = slice.unlockedBadges,
             winsSummary = slice.winsSummary,
+            accountDisplayName = slice.accountDisplayName,
+            accountEmail = slice.accountEmail,
+            cloudSyncStatus = slice.cloudSyncStatus,
+            onSignOut = onSignOut?.let { signOutFn ->
+                safeAction {
+                    onAction(AppAction.SetProfileBadgesOpen(false))
+                    signOutFn()
+                }
+            },
             onDismiss = safeAction {
                 onAction(AppAction.SetProfileBadgesOpen(false))
             }

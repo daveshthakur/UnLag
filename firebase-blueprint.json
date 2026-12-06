@@ -1,0 +1,167 @@
+{
+  "entities": {
+    "UserAccountProfile": {
+      "title": "UserAccountProfile",
+      "description": "Authenticated UnLag user profile containing synced PC rig config, app preferences, unlocked badges, and loadout counter.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this profile document."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Google account display name (max 80 chars)."
+        },
+        "email": {
+          "type": "string",
+          "description": "Google account email address (max 160 chars)."
+        },
+        "gpuSeries": {
+          "type": "string",
+          "description": "Selected GPU series (e.g., RTX 40 Series)."
+        },
+        "gpuModel": {
+          "type": "string",
+          "description": "Selected GPU model (e.g., GeForce RTX 4070)."
+        },
+        "vramGb": {
+          "type": "integer",
+          "description": "GPU VRAM capacity in gigabytes (2 to 64)."
+        },
+        "cpuTier": {
+          "type": "string",
+          "enum": ["BUDGET", "MID", "HIGH"],
+          "description": "User CPU performance tier."
+        },
+        "ramGb": {
+          "type": "integer",
+          "description": "System RAM in gigabytes (4 to 256)."
+        },
+        "resolution": {
+          "type": "string",
+          "enum": ["1080p", "1440p", "4K"],
+          "description": "Target display resolution."
+        },
+        "targetFps": {
+          "type": "integer",
+          "description": "Target frames per second (30 to 360)."
+        },
+        "presetMode": {
+          "type": "string",
+          "enum": ["BALANCED", "MAX_FPS"],
+          "description": "Preferred graphics tuning preset mode."
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["SYSTEM", "DARK", "LIGHT"],
+          "description": "Preferred visual theme mode."
+        },
+        "appLanguage": {
+          "type": "string",
+          "enum": ["ENGLISH", "HINGLISH"],
+          "description": "Preferred app language."
+        },
+        "calibrationCompleted": {
+          "type": "boolean",
+          "description": "Whether first-launch rig calibration was completed or skipped."
+        },
+        "disclaimerDismissed": {
+          "type": "boolean",
+          "description": "Whether the one-time beta disclaimer banner was dismissed."
+        },
+        "shortcutPromptDismissed": {
+          "type": "boolean",
+          "description": "Whether the pin-shortcut prompt was dismissed."
+        },
+        "unlockedBadgeIds": {
+          "type": "array",
+          "description": "List of unlocked UnLag milestone badge IDs."
+        },
+        "loadoutsCopiedCount": {
+          "type": "integer",
+          "description": "Total number of game loadouts copied by the user."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile update."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "gpuSeries",
+        "gpuModel",
+        "vramGb",
+        "cpuTier",
+        "ramGb",
+        "resolution",
+        "targetFps",
+        "presetMode",
+        "themeMode",
+        "appLanguage",
+        "calibrationCompleted",
+        "disclaimerDismissed",
+        "shortcutPromptDismissed",
+        "unlockedBadgeIds",
+        "loadoutsCopiedCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudWinRecord": {
+      "title": "CloudWinRecord",
+      "description": "Self-reported before/after FPS gain log synced under a user's private wins subcollection.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "gameTitle": {
+          "type": "string",
+          "description": "Name of the game tuned (1 to 80 chars)."
+        },
+        "fpsBefore": {
+          "type": "integer",
+          "description": "Optional FPS before tuning (1 to 999)."
+        },
+        "fpsAfter": {
+          "type": "integer",
+          "description": "Optional FPS after tuning (1 to 999)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the win record was logged."
+        }
+      },
+      "required": [
+        "userId",
+        "gameTitle",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserAccountProfile"
+      },
+      "description": "Private per-user profile, PC rig configuration, preferences, and badges."
+    },
+    "/users/{userId}/wins/{winId}": {
+      "schema": {
+        "$ref": "#/entities/CloudWinRecord"
+      },
+      "description": "Private per-user self-reported FPS before/after win records."
+    }
+  }
+}

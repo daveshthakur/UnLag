@@ -45,13 +45,55 @@ sealed interface DiagnosisUiState {
 }
 
 @OptIn(FlowPreview::class)
-class FpsFixerViewModel(application: Application) : AndroidViewModel(application) {
+class FpsFixerViewModel @JvmOverloads constructor(
+    application: Application,
+    private val userId: String? = null,
+    val accountDisplayName: String = "",
+    val accountEmail: String = "",
+    private val cloudRepo: com.example.cloud.CloudAccountRepository? = null
+) : AndroidViewModel(application) {
+
+    class Factory(
+        private val application: Application,
+        private val userId: String,
+        private val accountDisplayName: String,
+        private val accountEmail: String,
+        private val cloudRepo: com.example.cloud.CloudAccountRepository
+    ) : androidx.lifecycle.ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
+            if (modelClass.isAssignableFrom(FpsFixerViewModel::class.java)) {
+                return FpsFixerViewModel(
+                    application = application,
+                    userId = userId,
+                    accountDisplayName = accountDisplayName,
+                    accountEmail = accountEmail,
+                    cloudRepo = cloudRepo
+                ) as T
+            }
+            throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+        }
+    }
 
     private val safeStorage = com.example.core.SafeStorage.getInstance(application)
     private val repository = GameRepository(application, safeStorage)
     private val winsRepository = WinsRepository(application, safeStorage)
     private val badgeRepository = BadgeRepository(application, safeStorage)
     private val connectivityHelper = ConnectivityHelper(application)
+
+    private val _cloudSyncStatus = MutableStateFlow<com.example.cloud.CloudSyncStatus>(
+        if (cloudRepo != null && !userId.isNullOrBlank()) {
+            com.example.cloud.CloudSyncStatus.Syncing
+        } else {
+            com.example.cloud.CloudSyncStatus.LocalOnly
+        }
+    )
+    val cloudSyncStatus: StateFlow<com.example.cloud.CloudSyncStatus> = _cloudSyncStatus.asStateFlow()
+
+    private var profileSyncJob: Job? = null
+    private var winsSyncJob: Job? = null
+    private var hasMigratedLocalWinsToCloud = false
+    private var isApplyingCloudSnapshot = false
 
     val isOnline: StateFlow<Boolean> = connectivityHelper.isOnline
 
@@ -91,6 +133,7 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
 
     fun setAppLanguage(language: com.example.util.AppLanguage) {
         repository.saveLanguage(language)
+        syncProfileToCloud()
     }
 
     // Sound effects toggle (Mandatory: Default OFF)
@@ -133,6 +176,16 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
     fun logWin(gameTitle: String, before: Int?, after: Int?) {
         winsRepository.recordWin(gameTitle, before, after)
         _showPostCopyWinPrompt.value = false
+        val repo = cloudRepo ?: return
+        viewModelScope.launch {
+            _cloudSyncStatus.value = com.example.cloud.CloudSyncStatus.Syncing
+            val res = repo.addWin(gameTitle, before, after)
+            _cloudSyncStatus.value = if (res.isSuccess) {
+                com.example.cloud.CloudSyncStatus.Synced
+            } else {
+                com.example.cloud.CloudSyncStatus.OfflineCached
+            }
+        }
     }
 
     // Profile & Badges Sheet state
@@ -158,6 +211,7 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
 
     fun onShareCardCompleted() {
         badgeRepository.unlockBadge(Badge.SHARED)
+        syncProfileToCloud()
     }
 
     fun onCopyLoadoutTriggered() {
@@ -168,6 +222,7 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
             badgeRepository.unlockBadge(Badge.FIVE_LOADOUTS)
         }
         _showPostCopyWinPrompt.value = true
+        syncProfileToCloud()
     }
 
     private val _shortcutPromptDismissed = MutableStateFlow(repository.isShortcutPromptDismissed())
@@ -182,10 +237,12 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
     fun dismissPinShortcutPrompt() {
         repository.setShortcutPromptDismissed(true)
         _shortcutPromptDismissed.value = true
+        syncProfileToCloud()
     }
 
     fun setThemeMode(mode: com.example.ui.theme.AppThemeMode) {
         repository.saveThemeMode(mode)
+        syncProfileToCloud()
     }
 
     val trendingGames: StateFlow<List<Game>> = _games.combine(debouncedSearchQuery) { list, query ->
@@ -320,6 +377,129 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
         com.example.core.DiagnosticsStore.initialize(application)
         loadGames()
         checkFirstLaunch()
+        startCloudSyncIfAuthenticated()
+    }
+
+    private fun startCloudSyncIfAuthenticated() {
+        val repo = cloudRepo ?: return
+        if (userId.isNullOrBlank()) return
+
+        profileSyncJob?.cancel()
+        profileSyncJob = viewModelScope.launch {
+            try {
+                repo.observeProfile().collect { remoteProfile ->
+                    if (remoteProfile == null) {
+                        syncProfileToCloud()
+                    } else {
+                        applyCloudProfile(remoteProfile)
+                        _cloudSyncStatus.value = com.example.cloud.CloudSyncStatus.Synced
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _cloudSyncStatus.value = com.example.cloud.CloudSyncStatus.OfflineCached
+            }
+        }
+
+        winsSyncJob?.cancel()
+        winsSyncJob = viewModelScope.launch {
+            try {
+                repo.observeWins().collect { cloudWins ->
+                    if (cloudWins.isNotEmpty()) {
+                        winsRepository.replaceFromCloud(cloudWins.map { it.toUserWinRecord() })
+                    } else if (!hasMigratedLocalWinsToCloud) {
+                        hasMigratedLocalWinsToCloud = true
+                        val localWins = winsRepository.winsSummary.value.records
+                        if (localWins.isNotEmpty()) {
+                            localWins.take(20).forEach { win ->
+                                repo.addWin(win.gameTitle, win.fpsBefore, win.fpsAfter)
+                            }
+                        }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep local SafeStorage wins available offline
+            }
+        }
+    }
+
+    private fun applyCloudProfile(profile: com.example.cloud.UserAccountProfile) {
+        isApplyingCloudSnapshot = true
+        try {
+            val remotePc = profile.toUserPcConfig()
+            if (remotePc != pcConfig.value) {
+                repository.savePcConfig(remotePc)
+                _selectedGame.value?.let { computePreset(it, remotePc, _tunePosition.value) }
+            }
+            val remoteTheme = profile.toAppThemeMode()
+            if (remoteTheme != themeMode.value) {
+                repository.saveThemeMode(remoteTheme)
+            }
+            val remoteLang = profile.toAppLanguage()
+            if (remoteLang != appLanguage.value) {
+                repository.saveLanguage(remoteLang)
+            }
+            if (profile.calibrationCompleted) {
+                repository.markFirstLaunchCompleted()
+                _isCalibrationVisible.value = false
+            }
+            repository.setDisclaimerDismissed(profile.disclaimerDismissed)
+            _isDisclaimerBannerVisible.value = !profile.disclaimerDismissed
+            repository.setShortcutPromptDismissed(profile.shortcutPromptDismissed)
+            _shortcutPromptDismissed.value = profile.shortcutPromptDismissed
+
+            val mergedBadges = unlockedBadges.value + profile.toBadges()
+            val mergedCopies = maxOf(badgeRepository.getLoadoutsCopiedCount(), profile.loadoutsCopiedCount)
+            badgeRepository.replaceFromCloud(mergedBadges, mergedCopies)
+        } finally {
+            isApplyingCloudSnapshot = false
+        }
+    }
+
+    private fun syncProfileToCloud() {
+        if (isApplyingCloudSnapshot) return
+        val repo = cloudRepo ?: return
+        if (userId.isNullOrBlank()) return
+
+        val pcSnapshot = pcConfig.value
+        val themeSnapshot = themeMode.value
+        val langSnapshot = appLanguage.value
+        val calibDone = !repository.isFirstLaunch()
+        val discDismissed = repository.isDisclaimerDismissed()
+        val shortcutDismissed = repository.isShortcutPromptDismissed()
+        val badgesSnapshot = unlockedBadges.value
+        val copiesSnapshot = badgeRepository.getLoadoutsCopiedCount()
+
+        viewModelScope.launch {
+            _cloudSyncStatus.value = com.example.cloud.CloudSyncStatus.Syncing
+            val result = repo.upsertProfile(
+                displayName = accountDisplayName,
+                email = accountEmail,
+                pcConfig = pcSnapshot,
+                themeMode = themeSnapshot,
+                appLanguage = langSnapshot,
+                calibrationCompleted = calibDone,
+                disclaimerDismissed = discDismissed,
+                shortcutPromptDismissed = shortcutDismissed,
+                unlockedBadges = badgesSnapshot,
+                loadoutsCopiedCount = copiesSnapshot
+            )
+            _cloudSyncStatus.value = if (result.isSuccess) {
+                com.example.cloud.CloudSyncStatus.Synced
+            } else {
+                com.example.cloud.CloudSyncStatus.OfflineCached
+            }
+        }
+    }
+
+    fun detachCloudListeners() {
+        profileSyncJob?.cancel()
+        profileSyncJob = null
+        winsSyncJob?.cancel()
+        winsSyncJob = null
     }
 
     /**
@@ -452,6 +632,7 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
     fun skipCalibration() {
         repository.markFirstLaunchCompleted()
         _isCalibrationVisible.value = false
+        syncProfileToCloud()
     }
 
     fun reopenCalibration() {
@@ -506,6 +687,7 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
+        detachCloudListeners()
         cancelActiveDiagnosis()
         connectivityHelper.dispose()
         super.onCleared()
@@ -545,6 +727,7 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
             val rank = RigRank.calculateRank(newConfig)
             _revealedRank.value = rank
         }
+        syncProfileToCloud()
     }
 
     fun togglePresetMode(revealRank: Boolean = false) {
@@ -622,6 +805,7 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
         LagDiagnosticEngine.getCachedDiagnosis(game, pc, symptoms, followUps, chosenLanguage)?.let { cached ->
             _diagnosisState.value = DiagnosisUiState.Success(cached)
             badgeRepository.unlockBadge(Badge.LAG_DETECTIVE)
+            syncProfileToCloud()
             return
         }
 
@@ -649,6 +833,7 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
                 onSuccess = { diagnosis ->
                     _diagnosisState.value = DiagnosisUiState.Success(diagnosis)
                     badgeRepository.unlockBadge(Badge.LAG_DETECTIVE)
+                    syncProfileToCloud()
                 },
                 onFailure = { error ->
                     _diagnosisState.value = DiagnosisUiState.Error(
@@ -705,11 +890,13 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
     fun dismissDisclaimerBanner() {
         repository.setDisclaimerDismissed(true)
         _isDisclaimerBannerVisible.value = false
+        syncProfileToCloud()
     }
 
     fun showDisclaimerBanner() {
         repository.setDisclaimerDismissed(false)
         _isDisclaimerBannerVisible.value = true
+        syncProfileToCloud()
     }
 
     fun requestGame(gameTitle: String) {
@@ -800,6 +987,12 @@ class FpsFixerViewModel(application: Application) : AndroidViewModel(application
         _requestedGames.value = emptyList()
         _showPostCopyWinPrompt.value = false
         _shortcutPromptDismissed.value = false
+        val repo = cloudRepo
+        if (repo != null && !userId.isNullOrBlank()) {
+            viewModelScope.launch {
+                repo.clearAllCloudData()
+            }
+        }
         showCopiedToast(com.example.util.Localization.t("toast_everything_deleted", appLanguage.value))
     }
 

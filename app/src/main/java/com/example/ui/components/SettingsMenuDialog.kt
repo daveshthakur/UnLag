@@ -96,6 +96,10 @@ fun SettingsMenuDialog(
     onOpenChangelog: () -> Unit = {},
     diagnosticsCount: Int = 0,
     onOpenDiagnostics: () -> Unit = {},
+    accountDisplayName: String = "",
+    accountEmail: String = "",
+    cloudSyncStatus: com.example.cloud.CloudSyncStatus = com.example.cloud.CloudSyncStatus.LocalOnly,
+    onSignOut: (() -> Unit)? = null,
     onViewDisclaimer: () -> Unit
 ) {
     val lang = currentLanguage
@@ -167,6 +171,100 @@ fun SettingsMenuDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+
+                // Signed-in Google Account Card & Cloud Sync Badge
+                if (accountEmail.isNotBlank() || accountDisplayName.isNotBlank()) {
+                    val syncLabelKey = when (cloudSyncStatus) {
+                        com.example.cloud.CloudSyncStatus.Synced -> "account_synced_badge"
+                        com.example.cloud.CloudSyncStatus.Syncing -> "account_syncing_badge"
+                        else -> "account_offline_badge"
+                    }
+                    val syncTint = when (cloudSyncStatus) {
+                        com.example.cloud.CloudSyncStatus.Synced -> colors.accentLime
+                        com.example.cloud.CloudSyncStatus.Syncing -> colors.accentCyan
+                        else -> colors.warningAmber
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.surfaceElevated)
+                            .border(1.dp, syncTint.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = Localization.t("account_section_title", lang),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(syncTint.copy(alpha = 0.16f))
+                                    .border(0.8.dp, syncTint, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = Localization.t(syncLabelKey, lang),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = syncTint,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                        Text(
+                            text = accountDisplayName.ifBlank { accountEmail },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.text,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (accountEmail.isNotBlank() && accountDisplayName.isNotBlank()) {
+                            Text(
+                                text = accountEmail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textMuted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (onSignOut != null) {
+                            Box(
+                                modifier = Modifier
+                                    .testTag("sign_out_button")
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.surface)
+                                    .border(1.dp, colors.dangerCoral.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                    .accessibleFocusRing(colors.focusRing, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onDismiss()
+                                        onSignOut()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = Localization.t("account_sign_out_btn", lang),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.dangerCoral,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
 
                 // STAGE 1 ITEM 8: Isolated Language Module (English / Hinglish)
                 com.example.feature.language.LanguageSelectorFeatureSlot(
